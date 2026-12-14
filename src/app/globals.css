@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #F5F7FA;
+  --foreground: #102A43;
+  --card: #FFFFFF;
+  --card-foreground: #102A43;
+  --muted: #EEF2F6;
+  --muted-foreground: #486581;
+  --border: #D9E2EC;
+  --primary: #0258B6;
+  --primary-foreground: #FFFFFF;
+  --brand-navy: #102A43;
+  --brand-gold: #D8A84E;
+  --brand-teal: #2D6A7D;
+  --brand-cerulean: #0284C7;
+  --brand-emerald: #2E8540;
+  --sidebar: #091827;
+  --sidebar-border: #1A3E61;
+  --sidebar-foreground: #E2E8F0;
+  color-scheme: light;
+}
+
+.dark {
+  --background: #07121E;
+  --foreground: #F1F5F9;
+  --card: #0B1B2B;
+  --card-foreground: #F1F5F9;
+  --muted: #12263A;
+  --muted-foreground: #94A3B8;
+  --border: #1A3E61;
+  --primary: #0284C7;
+  --primary-foreground: #FFFFFF;
+  --brand-navy: #102A43;
+  --brand-gold: #D8A84E;
+  --brand-teal: #38889E;
+  --brand-cerulean: #0EA5E9;
+  --brand-emerald: #34A853;
+  --sidebar: #060E18;
+  --sidebar-border: #1A3E61;
+  --sidebar-foreground: #E2E8F0;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading: var(--font-manrope), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  border-color: var(--border);
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  text-rendering: optimizeLegibility;
+}
+
+h1, h2, h3, .font-heading {
+  font-family: var(--font-heading);
+}
+
+::selection {
+  background-color: rgba(2, 132, 199, 0.22);
+  color: inherit;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(72, 101, 129, 0.45) transparent;
+}
+
+/* Suppress Edge/IE native password reveal button so custom toggle icon renders cleanly */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}

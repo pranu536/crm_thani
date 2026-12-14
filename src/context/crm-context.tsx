@@ -1,0 +1,2188 @@
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ActivityItem,
+  AppSettings,
+  Appointment,
+  AuthSession,
+  Counsellor,
+  Customer,
+  DocumentNumberType,
+  DocumentNumberingConfig,
+  EmployeePermissionMap,
+  FollowUp,
+  GlobalModuleAvailability,
+  Invoice,
+  InvoicePaymentRecord,
+  InvoiceStatus,
+  Lead,
+  LeadStage,
+  LeadStatus,
+  LostReason,
+  Quotation,
+  ThemeMode,
+  WorkspaceRole,
+} from '@/types';
+import { defaultSettings } from '@/data/mock-analytics';
+import { ALLOWED_STAGE_TRANSITIONS, THEME_STORAGE_KEY, formatLeadStageLabel } from '@/lib/constants';
+import { getInitials } from '@/lib/utils';
+import { clearLegacyLocalCRMData, readLegacyLocalCRMData } from '@/lib/crm-store';
+import { getRolePermissions, type RolePermissions } from '@/lib/rbac';
+import { buildDefaultGlobalModuleAvailability } from '@/lib/permissions';
+import {
+  DEFAULT_DOCUMENT_NUMBERING,
+  mapDocumentNumberingRow,
+  type DbDocumentNumberingRow,
+} from '@/lib/document-numbering';
+import { createClient } from '@/lib/supabase/client';
+import {
+  mapActivity,
+  mapAppointment,
+  mapAssignmentHistory,
+  mapClient,
+  mapCounsellor,
+  mapEmployeePermissionRows,
+  mapFollowUp,
+  mapInvoice,
+  mapInvoicePayment,
+  mapLead,
+  mapModuleAccessRows,
+  mapQuotation,
+  mergeSettings,
+  type DbActivityLogRow,
+  type DbAppointmentRow,
+  type DbAssignmentHistoryRow,
+  type DbClientRow,
+  type DbCounsellorRow,
+  type DbCrmModuleAccessRow,
+  type DbEmployeePermissionRow,
+  type DbFollowUpRow,
+  type DbInvoicePaymentRow,
+  type DbInvoiceRow,
+  type DbLeadRow,
+  type DbProfileRow,
+  type DbQuotationRow,
+} from '@/lib/supabase/mappers';
+
+export interface CounsellorMutationInput {
+  name: string;
+  email: string;
+  phone: string;
+  specialization: string;
+  status: Counsellor['status'];
+  targetConversions: number;
+  enableLogin: boolean;
+  loginEmail?: string;
+  password?: string;
+  permissions?: EmployeePermissionMap;
+}
+
+interface CRMContextValue {
+  leads: Lead[];
+  customers: Customer[];
+  counsellors: Counsellor[];
+  quotations: Quotation[];
+  invoices: Invoice[];
+  appointments: Appointment[];
+  followUps: FollowUp[];
+  activities: ActivityItem[];
+  settings: AppSettings;
+  isLoadingAuth: boolean;
+  isLoadingData: boolean;
+  dbError: string | null;
+  clearDbError: () => void;
+  refreshData: () => Promise<void>;
+  getCounsellorName: (id: string) => string;
+  addLead: (input: Omit<Lead, 'id' | 'updatedAt' | 'stage'> & { stage?: LeadStage }) => Promise<Lead>;
+  updateLead: (id: string, input: Partial<Lead>) => Promise<void>;
+  moveLeadStage: (id: string, stage: LeadStage) => Promise<void>;
+  markLeadAsLost: (id: string, reason: LostReason, explanation?: string) => Promise<void>;
+  deleteLead: (id: string) => Promise<void>;
+  findMatchingCustomerForLead: (lead: Lead) => Customer | null;
+  convertLeadToCustomer: (
+    leadId: string,
+    options?: { linkCustomerId?: string; force?: boolean }
+  ) => Promise<Customer | null>;
+  addCustomer: (
+    input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
+  ) => Promise<Customer>;
+  updateCustomer: (id: string, input: Partial<Customer>) => Promise<void>;
+  deleteCustomer: (id: string) => Promise<void>;
+  addCounsellor: (input: CounsellorMutationInput) => Promise<Counsellor>;
+  updateCounsellor: (id: string, input: Partial<CounsellorMutationInput>) => Promise<void>;
+  deleteCounsellor: (id: string) => Promise<void>;
+  assignLeadToCounsellor: (leadId: string, counsellorId: string, note?: string) => Promise<void>;
+  assignCustomerToCounsellor: (
+    customerId: string,
+    counsellorId: string,
+    note?: string
+  ) => Promise<void>;
+  deactivateCounsellorAccess: (counsellorId: string) => Promise<void>;
+  reactivateCounsellorAccess: (counsellorId: string) => Promise<void>;
+  reassignCounsellorCaseload: (
+    fromCounsellorId: string,
+    toCounsellorId: string,
+    options: { includeLeads: boolean; includeCustomers: boolean; note?: string }
+  ) => Promise<{ movedLeads: number; movedCustomers: number }>;
+  addQuotation: (
+    input: Omit<
+      Quotation,
+      'id' | 'quotationNumber' | 'totalAmount' | 'createdAt' | 'updatedAt'
+    > & { quotationNumber?: string }
+  ) => Promise<Quotation>;
+  updateQuotation: (id: string, input: Partial<Quotation>) => Promise<void>;
+  deleteQuotation: (id: string) => Promise<void>;
+  convertQuotationToInvoice: (quotationId: string) => Promise<Invoice | null>;
+  addInvoice: (
+    input: Omit<
+      Invoice,
+      'id' | 'invoiceNumber' | 'amountPaid' | 'balanceDue' | 'paymentHistory' | 'createdAt' | 'updatedAt'
+    > & {
+      invoiceNumber?: string;
+      amountPaid?: number;
+      paymentHistory?: InvoicePaymentRecord[];
+    }
+  ) => Promise<Invoice>;
+  updateInvoice: (id: string, input: Partial<Invoice>) => Promise<void>;
+  deleteInvoice: (id: string) => Promise<void>;
+  recordInvoicePayment: (
+    invoiceId: string,
+    payment: Omit<InvoicePaymentRecord, 'id'>
+  ) => Promise<Invoice | null>;
+  addAppointment: (input: Omit<Appointment, 'id'>) => Promise<Appointment>;
+  updateAppointment: (id: string, input: Partial<Appointment>) => Promise<void>;
+  cancelAppointment: (id: string) => Promise<void>;
+  deleteAppointment: (id: string) => Promise<void>;
+  addFollowUp: (input: Omit<FollowUp, 'id'>) => Promise<FollowUp>;
+  updateFollowUp: (id: string, input: Partial<FollowUp>) => Promise<void>;
+  completeFollowUp: (id: string) => Promise<void>;
+  deleteFollowUp: (id: string) => Promise<void>;
+  updateSettings: (next: AppSettings) => Promise<void>;
+  resetSettings: () => Promise<void>;
+  theme: ThemeMode;
+  activeRole: WorkspaceRole;
+  session: AuthSession;
+  permissions: RolePermissions;
+  globalModuleAvailability: GlobalModuleAvailability;
+  employeePermissionsByCounsellor: Record<string, EmployeePermissionMap>;
+  updatePermissionsConfig: (payload: {
+    globalModules?: GlobalModuleAvailability;
+    counsellorId?: string;
+    permissions?: EmployeePermissionMap;
+  }) => Promise<void>;
+  documentNumbering: Record<DocumentNumberType, DocumentNumberingConfig>;
+  updateDocumentNumbering: (
+    config: Omit<DocumentNumberingConfig, 'nextSequence' | 'lastSequenceYear'>
+  ) => Promise<DocumentNumberingConfig>;
+  currentCounsellor: Counsellor | null;
+  authNotice: string | null;
+  clearAuthNotice: () => void;
+  signInWithPassword: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  logout: (reason?: string) => Promise<void>;
+  setTheme: (mode: ThemeMode) => Promise<void>;
+  hasLegacyLocalData: boolean;
+  importLegacyLocalData: () => Promise<{ ok: boolean; error?: string; summary?: string }>;
+  dismissLegacyLocalData: () => void;
+}
+
+const UNAUTH_SESSION: AuthSession = {
+  authenticated: false,
+  role: 'Employee',
+  userId: '',
+  name: '',
+  email: '',
+};
+
+const CRMContext = createContext<CRMContextValue | undefined>(undefined);
+
+function todayISO(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function addDaysISO(baseDate: string, days: number): string {
+  const dt = new Date(`${baseDate}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+function computeInvoiceStatus(
+  totalAmount: number,
+  amountPaid: number,
+  dueDate: string,
+  requestedStatus?: InvoiceStatus
+): InvoiceStatus {
+  if (amountPaid >= totalAmount && totalAmount > 0) return 'Paid';
+  if (amountPaid > 0 && amountPaid < totalAmount) return 'Partially Paid';
+  if (requestedStatus === 'Overdue') return 'Overdue';
+  if (dueDate && dueDate < todayISO()) return 'Overdue';
+  return requestedStatus ?? 'Pending';
+}
+
+function defaultStatusForStage(stage: LeadStage): LeadStatus {
+  switch (stage) {
+    case 'Won':
+      return 'Converted';
+    case 'Lost':
+      return 'Lost';
+    case 'Negotiation':
+      return 'Qualified';
+    case 'Follow-up':
+      return 'Contacted';
+    case 'New':
+    default:
+      return 'New';
+  }
+}
+
+export function CRMProvider({ children }: { children: React.ReactNode }) {
+  const supabase = useMemo(() => createClient(), []);
+
+  const [session, setSession] = useState<AuthSession>(UNAUTH_SESSION);
+  const [currentCounsellor, setCurrentCounsellor] = useState<Counsellor | null>(null);
+  const [theme, setThemeState] = useState<ThemeMode>('light');
+  const [isLoadingAuth, setIsLoadingAuth] = useState(true);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
+
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [counsellors, setCounsellors] = useState<Counsellor[]>([]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [followUps, setFollowUps] = useState<FollowUp[]>([]);
+  const [activities, setActivities] = useState<ActivityItem[]>([]);
+  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
+  const [globalModuleAvailability, setGlobalModuleAvailability] = useState<GlobalModuleAvailability>(
+    () => buildDefaultGlobalModuleAvailability()
+  );
+  const [employeePermissionsByCounsellor, setEmployeePermissionsByCounsellor] = useState<
+    Record<string, EmployeePermissionMap>
+  >({});
+  const [documentNumbering, setDocumentNumbering] = useState<
+    Record<DocumentNumberType, DocumentNumberingConfig>
+  >(() => DEFAULT_DOCUMENT_NUMBERING);
+  const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
+
+  const permissions = useMemo(() => {
+    const activeEmployeePerms = session.counsellorId
+      ? employeePermissionsByCounsellor[session.counsellorId]
+      : undefined;
+    return getRolePermissions(session, activeEmployeePerms, globalModuleAvailability);
+  }, [session, employeePermissionsByCounsellor, globalModuleAvailability]);
+  const inFlightLoadRef = useRef<{ userId: string; promise: Promise<void> } | null>(null);
+  const lastSyncRef = useRef<number>(0);
+
+  const applyThemeDOM = useCallback((mode: ThemeMode) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', mode === 'dark');
+    }
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const resetEmptyState = useCallback(() => {
+    setSession(UNAUTH_SESSION);
+    setCurrentCounsellor(null);
+    setLeads([]);
+    setCustomers([]);
+    setCounsellors([]);
+    setQuotations([]);
+    setInvoices([]);
+    setAppointments([]);
+    setFollowUps([]);
+    setActivities([]);
+    setSettings(defaultSettings);
+    setGlobalModuleAvailability(buildDefaultGlobalModuleAvailability());
+    setEmployeePermissionsByCounsellor({});
+    setDocumentNumbering(DEFAULT_DOCUMENT_NUMBERING);
+    setHasLegacyLocalData(false);
+  }, []);
+
+  const loadWorkspaceData = useCallback(
+    async (userId: string) => {
+      if (inFlightLoadRef.current?.userId === userId) {
+        return inFlightLoadRef.current.promise;
+      }
+
+      const task = (async () => {
+        setIsLoadingData(true);
+        setDbError(null);
+      try {
+        const { data: profileRow, error: profileError } = await supabase
+          .from('profiles')
+          .select('id, full_name, email, role, is_active, theme_preference')
+          .eq('id', userId)
+          .single<DbProfileRow>();
+
+        if (profileError || !profileRow) {
+          throw new Error(profileError?.message ?? 'User profile not found.');
+        }
+
+        if (!profileRow.is_active) {
+          await supabase.auth.signOut();
+          resetEmptyState();
+          setAuthNotice('Your account has been deactivated by an administrator.');
+          return;
+        }
+
+        const [cnsRes, moduleAccessRes, empPermsRes] = await Promise.all([
+          supabase.from('counsellors').select('*').order('created_at', { ascending: false }),
+          supabase.from('crm_modules_access').select('module_key, employee_enabled'),
+          supabase
+            .from('employee_permissions')
+            .select('counsellor_id, module_key, can_view, can_create, can_edit, can_delete'),
+        ]);
+        if (cnsRes.error) throw new Error(cnsRes.error.message);
+        if (moduleAccessRes.error) throw new Error(moduleAccessRes.error.message);
+        if (empPermsRes.error) throw new Error(empPermsRes.error.message);
+
+        const cnsRows = cnsRes.data;
+        const mappedModuleAccess = mapModuleAccessRows(
+          (moduleAccessRes.data ?? []) as DbCrmModuleAccessRow[]
+        );
+        const mappedEmpPerms = mapEmployeePermissionRows(
+          (empPermsRes.data ?? []) as DbEmployeePermissionRow[]
+        );
+        const mappedCounsellors = ((cnsRows ?? []) as DbCounsellorRow[]).map((c) =>
+          mapCounsellor(c, mappedEmpPerms[c.id])
+        );
+        let selfCounsellor: Counsellor | null = null;
+
+        const resolvedRole: WorkspaceRole =
+          profileRow.role === 'Admin' ? 'Admin' : 'Employee';
+
+        if (resolvedRole === 'Employee') {
+          const selfRow = ((cnsRows ?? []) as DbCounsellorRow[]).find(
+            (c) => c.user_id === userId
+          );
+          if (!selfRow || selfRow.status === 'Inactive' || !selfRow.account_enabled) {
+            await supabase.auth.signOut();
+            resetEmptyState();
+            setAuthNotice('This employee account has been deactivated by an administrator.');
+            return;
+          }
+          selfCounsellor = mappedCounsellors.find((c) => c.id === selfRow.id) ?? null;
+        }
+
+        const [
+          leadsRes,
+          clientsRes,
+          followUpsRes,
+          apptsRes,
+          quotesRes,
+          invoicesRes,
+          paymentsRes,
+          historyRes,
+          activityRes,
+          settingsRes,
+        ] = await Promise.all([
+          supabase.from('leads').select('*').order('created_at', { ascending: false }),
+          supabase.from('clients').select('*').order('created_at', { ascending: false }),
+          supabase.from('follow_ups').select('*').order('follow_up_date', { ascending: true }),
+          supabase.from('appointments').select('*').order('appointment_date', { ascending: true }),
+          supabase.from('quotations').select('*').order('created_at', { ascending: false }),
+          supabase.from('invoices').select('*').order('created_at', { ascending: false }),
+          supabase.from('invoice_payments').select('*').order('payment_date', { ascending: false }),
+          supabase
+            .from('assignment_history')
+            .select('*')
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('activity_logs')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(100),
+          supabase.from('workspace_settings').select('settings').eq('id', 1).maybeSingle(),
+        ]);
+
+        const docNumberingRes =
+          resolvedRole === 'Admin'
+            ? await supabase.from('document_numbering_configs').select('*')
+            : { data: null, error: null };
+        if (docNumberingRes.error) throw new Error(docNumberingRes.error.message);
+
+        const firstErr =
+          leadsRes.error ??
+          clientsRes.error ??
+          followUpsRes.error ??
+          apptsRes.error ??
+          quotesRes.error ??
+          invoicesRes.error ??
+          paymentsRes.error ??
+          historyRes.error ??
+          activityRes.error ??
+          settingsRes.error;
+        if (firstErr) throw new Error(firstErr.message);
+
+        const leadHistMap = new Map<string, ReturnType<typeof mapAssignmentHistory>[]>();
+        const clientHistMap = new Map<string, ReturnType<typeof mapAssignmentHistory>[]>();
+        for (const h of (historyRes.data ?? []) as DbAssignmentHistoryRow[]) {
+          const entry = mapAssignmentHistory(h);
+          if (h.entity_type === 'lead' && h.lead_id) {
+            leadHistMap.set(h.lead_id, [...(leadHistMap.get(h.lead_id) ?? []), entry]);
+          } else if (h.entity_type === 'client' && h.client_id) {
+            clientHistMap.set(h.client_id, [...(clientHistMap.get(h.client_id) ?? []), entry]);
+          }
+        }
+
+        const paymentsByInv = new Map<string, InvoicePaymentRecord[]>();
+        for (const p of (paymentsRes.data ?? []) as DbInvoicePaymentRow[]) {
+          paymentsByInv.set(p.invoice_id, [
+            ...(paymentsByInv.get(p.invoice_id) ?? []),
+            mapInvoicePayment(p),
+          ]);
+        }
+
+        const mappedClients = ((clientsRes.data ?? []) as DbClientRow[]).map((c) =>
+          mapClient(c, clientHistMap)
+        );
+        const mappedLeads = ((leadsRes.data ?? []) as DbLeadRow[]).map((l) =>
+          mapLead(l, leadHistMap)
+        );
+        const quotesRaw = (quotesRes.data ?? []) as DbQuotationRow[];
+        const mappedInvoices = ((invoicesRes.data ?? []) as DbInvoiceRow[]).map((inv) =>
+          mapInvoice(inv, mappedClients, quotesRaw, paymentsByInv)
+        );
+        const mappedQuotations = quotesRaw.map((q) => mapQuotation(q, mappedInvoices));
+        const mappedAppointments = ((apptsRes.data ?? []) as DbAppointmentRow[]).map((a) =>
+          mapAppointment(a, mappedClients, mappedCounsellors)
+        );
+        const mappedFollowUps = ((followUpsRes.data ?? []) as DbFollowUpRow[]).map((f) =>
+          mapFollowUp(f, mappedCounsellors)
+        );
+        const mappedActivities = ((activityRes.data ?? []) as DbActivityLogRow[]).map(mapActivity);
+
+        const nextTheme: ThemeMode = profileRow.theme_preference === 'dark' ? 'dark' : 'light';
+        const mergedSettings = mergeSettings(
+          (settingsRes.data?.settings as Partial<AppSettings> | undefined) ?? undefined,
+          nextTheme,
+          resolvedRole
+        );
+
+        setCounsellors(mappedCounsellors);
+        setGlobalModuleAvailability(mappedModuleAccess);
+        setEmployeePermissionsByCounsellor(mappedEmpPerms);
+        if (resolvedRole === 'Admin' && docNumberingRes.data) {
+          const rows = docNumberingRes.data as DbDocumentNumberingRow[];
+          const qRow = rows.find((r) => r.doc_type === 'quotation');
+          const iRow = rows.find((r) => r.doc_type === 'invoice');
+          setDocumentNumbering({
+            quotation: qRow ? mapDocumentNumberingRow(qRow) : DEFAULT_DOCUMENT_NUMBERING.quotation,
+            invoice: iRow ? mapDocumentNumberingRow(iRow) : DEFAULT_DOCUMENT_NUMBERING.invoice,
+          });
+        } else {
+          setDocumentNumbering(DEFAULT_DOCUMENT_NUMBERING);
+        }
+        setCurrentCounsellor(selfCounsellor);
+        setLeads(mappedLeads);
+        setCustomers(mappedClients);
+        setQuotations(mappedQuotations);
+        setInvoices(mappedInvoices);
+        setAppointments(mappedAppointments);
+        setFollowUps(mappedFollowUps);
+        setActivities(mappedActivities);
+        setSettings(mergedSettings);
+        setThemeState(nextTheme);
+        applyThemeDOM(nextTheme);
+
+        setSession({
+          authenticated: true,
+          role: resolvedRole,
+          userId: profileRow.id,
+          counsellorId: selfCounsellor?.id,
+          name: profileRow.full_name || selfCounsellor?.name || profileRow.email,
+          email: profileRow.email,
+        });
+
+        setHasLegacyLocalData(
+          resolvedRole === 'Admin' && Boolean(readLegacyLocalCRMData())
+        );
+      } catch (err) {
+        setDbError(err instanceof Error ? err.message : 'Unable to load workspace data.');
+      } finally {
+        setIsLoadingData(false);
+        inFlightLoadRef.current = null;
+        lastSyncRef.current = Date.now();
+      }
+      })();
+
+      inFlightLoadRef.current = { userId, promise: task };
+      return task;
+    },
+    [supabase, applyThemeDOM, resetEmptyState]
+  );
+
+  useEffect(() => {
+    let active = true;
+
+    async function initAuth() {
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!active) return;
+        if (user) {
+          await loadWorkspaceData(user.id);
+        } else {
+          resetEmptyState();
+        }
+      } finally {
+        if (active) setIsLoadingAuth(false);
+      }
+    }
+
+    initAuth();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, authSession) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT' || !authSession?.user) {
+        resetEmptyState();
+        setIsLoadingAuth(false);
+        return;
+      }
+      if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        await loadWorkspaceData(authSession.user.id);
+        setIsLoadingAuth(false);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase, loadWorkspaceData, resetEmptyState]);
+
+  const refreshData = useCallback(async () => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
+      await loadWorkspaceData(user.id);
+    }
+  }, [supabase, loadWorkspaceData]);
+
+  useEffect(() => {
+    if (!session.authenticated || typeof window === 'undefined') return;
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSyncRef.current < 15000) return;
+      void refreshData();
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [session.authenticated, refreshData]);
+
+  const logActivity = useCallback(
+    async (params: {
+      entityType: ActivityItem['entityType'] | 'counsellor';
+      entityId: string;
+      leadId?: string;
+      clientId?: string;
+      title: string;
+      description: string;
+    }) => {
+      if (!session.authenticated) return;
+      await supabase.from('activity_logs').insert({
+        entity_type: params.entityType,
+        entity_id: params.entityId,
+        lead_id: params.leadId ?? null,
+        client_id: params.clientId ?? null,
+        title: params.title,
+        description: params.description,
+        actor_id: session.userId,
+        actor_name: session.name || session.email || 'User',
+      });
+    },
+    [supabase, session]
+  );
+
+  const getCounsellorName = useCallback(
+    (id: string) => {
+      if (!id) return 'Unassigned';
+      return counsellors.find((c) => c.id === id)?.name ?? 'Unassigned';
+    },
+    [counsellors]
+  );
+
+  const addLead = async (
+    input: Omit<Lead, 'id' | 'updatedAt' | 'stage'> & { stage?: LeadStage }
+  ): Promise<Lead> => {
+    setDbError(null);
+    const stage: LeadStage = input.stage ?? 'New';
+    const assignedCounsellorId = permissions.isCounsellor
+      ? session.counsellorId || null
+      : input.assignedCounsellorId || null;
+
+    const { data, error } = await supabase
+      .from('leads')
+      .insert({
+        full_name: input.fullName,
+        email: input.email,
+        phone: input.phone,
+        country: input.country,
+        age: input.age ?? null,
+        experience_level: input.experienceLevel || null,
+        highest_qualification: input.highestQualification || null,
+        interested_destination: input.interestedDestination,
+        interested_visa_type: input.interestedVisaType,
+        service_category: input.serviceCategory ?? settings.application.defaultServiceCategory,
+        service_subcategory: input.serviceSubcategory || null,
+        service_details: input.serviceDetails ?? {},
+        source: input.source,
+        assigned_counsellor_id: assignedCounsellorId,
+        stage,
+        status: input.status ?? defaultStatusForStage(stage),
+        notes: input.notes ?? '',
+        negotiation_notes: input.negotiationNotes ?? null,
+        created_date: input.createdDate || todayISO(),
+        last_contact_date: input.lastContactDate || null,
+        created_by: session.userId || null,
+      })
+      .select()
+      .single<DbLeadRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to add lead.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await logActivity({
+      entityType: 'lead',
+      entityId: data.id,
+      leadId: data.id,
+      title: 'Lead Created',
+      description: `${data.full_name} (${data.interested_destination} · ${data.interested_visa_type}) added to ${data.stage}.`,
+    });
+
+    await refreshData();
+    return mapLead(data, new Map());
+  };
+
+  const updateLead = async (id: string, input: Partial<Lead>): Promise<void> => {
+    setDbError(null);
+    const target = leads.find((l) => l.id === id);
+    if (!target) return;
+
+    const nextStage = input.stage ?? target.stage;
+    const nextStatus =
+      input.status ??
+      (input.stage && input.stage !== target.stage
+        ? defaultStatusForStage(input.stage)
+        : target.status);
+
+    const payload: Record<string, unknown> = {
+      ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
+      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.country !== undefined ? { country: input.country } : {}),
+      ...(input.age !== undefined ? { age: input.age ?? null } : {}),
+      ...(input.experienceLevel !== undefined
+        ? { experience_level: input.experienceLevel || null }
+        : {}),
+      ...(input.highestQualification !== undefined
+        ? { highest_qualification: input.highestQualification || null }
+        : {}),
+      ...(input.interestedDestination !== undefined
+        ? { interested_destination: input.interestedDestination }
+        : {}),
+      ...(input.interestedVisaType !== undefined
+        ? { interested_visa_type: input.interestedVisaType }
+        : {}),
+      ...(input.serviceCategory !== undefined
+        ? { service_category: input.serviceCategory }
+        : {}),
+      ...(input.serviceSubcategory !== undefined
+        ? { service_subcategory: input.serviceSubcategory || null }
+        : {}),
+      ...(input.serviceDetails !== undefined
+        ? { service_details: input.serviceDetails ?? {} }
+        : {}),
+      ...(input.source !== undefined ? { source: input.source } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...(input.negotiationNotes !== undefined
+        ? { negotiation_notes: input.negotiationNotes || null }
+        : {}),
+      ...(input.createdDate !== undefined ? { created_date: input.createdDate } : {}),
+      ...(input.lastContactDate !== undefined
+        ? { last_contact_date: input.lastContactDate || null }
+        : {}),
+      stage: nextStage,
+      status: nextStatus,
+    };
+
+    if (permissions.canReassignRecords && input.assignedCounsellorId !== undefined) {
+      payload.assigned_counsellor_id = input.assignedCounsellorId || null;
+    }
+
+    const { error } = await supabase.from('leads').update(payload).eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    const isReassigned =
+      permissions.canReassignRecords &&
+      input.assignedCounsellorId !== undefined &&
+      input.assignedCounsellorId !== target.assignedCounsellorId;
+
+    await logActivity({
+      entityType: 'lead',
+      entityId: id,
+      leadId: id,
+      title: isReassigned ? 'Employee Reassigned' : 'Lead Updated',
+      description: isReassigned
+        ? `${input.fullName ?? target.fullName} reassigned from ${getCounsellorName(target.assignedCounsellorId)} to ${getCounsellorName(input.assignedCounsellorId ?? '')}.`
+        : `Updated record for ${input.fullName ?? target.fullName}.`,
+    });
+
+    await refreshData();
+  };
+
+  const moveLeadStage = async (id: string, stage: LeadStage): Promise<void> => {
+    setDbError(null);
+    const target = leads.find((l) => l.id === id);
+    if (!target || target.stage === stage) return;
+    if (!ALLOWED_STAGE_TRANSITIONS[target.stage].includes(stage)) return;
+    if (stage === 'Won' || stage === 'Lost') return;
+
+    const { error } = await supabase
+      .from('leads')
+      .update({
+        stage,
+        status: defaultStatusForStage(stage),
+      })
+      .eq('id', id);
+
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    const fromLabel = formatLeadStageLabel(target.stage);
+    const toLabel = formatLeadStageLabel(stage);
+    await logActivity({
+      entityType: 'lead',
+      entityId: id,
+      leadId: id,
+      title: `Moved to ${toLabel}`,
+      description: `${target.fullName} moved from ${fromLabel} to ${toLabel}.`,
+    });
+
+    await refreshData();
+  };
+
+  const markLeadAsLost = async (
+    id: string,
+    reason: LostReason,
+    explanation?: string
+  ): Promise<void> => {
+    setDbError(null);
+    const { error } = await supabase.rpc('mark_lead_as_lost', {
+      p_lead_id: id,
+      p_reason: reason,
+      p_notes: explanation?.trim() || null,
+    });
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    await refreshData();
+  };
+
+  const deleteLead = async (id: string): Promise<void> => {
+    if (!permissions.canDelete('leads')) {
+      throw new Error('Permission denied: you do not have access to delete leads.');
+    }
+    setDbError(null);
+    const target = leads.find((l) => l.id === id);
+    const { error } = await supabase.from('leads').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'lead',
+        entityId: id,
+        title: 'Lead Removed',
+        description: `Deleted lead record for ${target.fullName}.`,
+      });
+    }
+    await refreshData();
+  };
+
+  const findMatchingCustomerForLead = (lead: Lead): Customer | null => {
+    const byLeadId = customers.find((c) => c.sourceLeadId === lead.id);
+    if (byLeadId) return byLeadId;
+    const emailLower = lead.email.trim().toLowerCase();
+    const phoneTrim = lead.phone.trim();
+    return (
+      customers.find(
+        (c) =>
+          (emailLower && c.email.trim().toLowerCase() === emailLower) ||
+          (phoneTrim && c.phone.trim() === phoneTrim)
+      ) ?? null
+    );
+  };
+
+  const convertLeadToCustomer = async (
+    leadId: string,
+    options?: { linkCustomerId?: string; force?: boolean }
+  ): Promise<Customer | null> => {
+    setDbError(null);
+    const { data: clientId, error } = await supabase.rpc('convert_lead_to_client', {
+      p_lead_id: leadId,
+      p_link_client_id: options?.linkCustomerId ?? null,
+      p_force: Boolean(options?.force),
+    });
+
+    if (error || !clientId) {
+      const msg = error?.message ?? 'Unable to convert lead to client.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    const { data: clientRow } = await supabase
+      .from('clients')
+      .select('*')
+      .eq('id', clientId)
+      .single<DbClientRow>();
+
+    await refreshData();
+    return clientRow ? mapClient(clientRow, new Map()) : null;
+  };
+
+  const addCustomer = async (
+    input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
+  ): Promise<Customer> => {
+    setDbError(null);
+    const year = todayISO().slice(0, 4);
+    const nextSeq = String(customers.length + 1).padStart(3, '0');
+    const code =
+      input.customerCode?.trim() ||
+      `CLT-${year}-${nextSeq}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const defaultStep =
+      settings.immigrationJourney.find((s) => s.enabled)?.title ??
+      'Counselling and Consultation';
+    const assignedCounsellorId = permissions.isCounsellor
+      ? session.counsellorId || null
+      : input.assignedCounsellorId || null;
+
+    const { data, error } = await supabase
+      .from('clients')
+      .insert({
+        client_code: code,
+        source_lead_id: input.sourceLeadId ?? null,
+        full_name: input.fullName,
+        email: input.email,
+        phone: input.phone,
+        date_of_birth: input.dateOfBirth || null,
+        age: input.age ?? null,
+        experience_level: input.experienceLevel || null,
+        highest_qualification: input.highestQualification || null,
+        nationality: input.nationality,
+        passport_number: input.passportNumber,
+        current_country: input.currentCountry,
+        interested_destination: input.interestedDestination,
+        visa_category: input.visaCategory,
+        service_category: input.serviceCategory ?? settings.application.defaultServiceCategory,
+        service_subcategory: input.serviceSubcategory || null,
+        service_details: input.serviceDetails ?? {},
+        journey_step: input.journeyStep ?? defaultStep,
+        assigned_counsellor_id: assignedCounsellorId,
+        status: input.status,
+        joined_date: todayISO(),
+        notes: input.notes ?? '',
+        created_by: session.userId || null,
+      })
+      .select()
+      .single<DbClientRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to register client.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await logActivity({
+      entityType: 'customer',
+      entityId: data.id,
+      clientId: data.id,
+      title: 'Client Registered',
+      description: `${data.full_name} (${data.client_code}) registered for ${data.interested_destination}.`,
+    });
+
+    await refreshData();
+    return mapClient(data, new Map());
+  };
+
+  const updateCustomer = async (id: string, input: Partial<Customer>): Promise<void> => {
+    setDbError(null);
+    const target = customers.find((c) => c.id === id);
+    if (!target) return;
+
+    const payload: Record<string, unknown> = {
+      ...(input.customerCode !== undefined ? { client_code: input.customerCode } : {}),
+      ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
+      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.dateOfBirth !== undefined
+        ? { date_of_birth: input.dateOfBirth || null }
+        : {}),
+      ...(input.age !== undefined ? { age: input.age ?? null } : {}),
+      ...(input.experienceLevel !== undefined
+        ? { experience_level: input.experienceLevel || null }
+        : {}),
+      ...(input.highestQualification !== undefined
+        ? { highest_qualification: input.highestQualification || null }
+        : {}),
+      ...(input.nationality !== undefined ? { nationality: input.nationality } : {}),
+      ...(input.passportNumber !== undefined
+        ? { passport_number: input.passportNumber }
+        : {}),
+      ...(input.currentCountry !== undefined
+        ? { current_country: input.currentCountry }
+        : {}),
+      ...(input.interestedDestination !== undefined
+        ? { interested_destination: input.interestedDestination }
+        : {}),
+      ...(input.visaCategory !== undefined ? { visa_category: input.visaCategory } : {}),
+      ...(input.serviceCategory !== undefined
+        ? { service_category: input.serviceCategory }
+        : {}),
+      ...(input.serviceSubcategory !== undefined
+        ? { service_subcategory: input.serviceSubcategory || null }
+        : {}),
+      ...(input.serviceDetails !== undefined
+        ? { service_details: input.serviceDetails ?? {} }
+        : {}),
+      ...(input.journeyStep !== undefined ? { journey_step: input.journeyStep } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    };
+
+    if (permissions.canReassignRecords && input.assignedCounsellorId !== undefined) {
+      payload.assigned_counsellor_id = input.assignedCounsellorId || null;
+    }
+
+    const { error } = await supabase.from('clients').update(payload).eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    const isReassigned =
+      permissions.canReassignRecords &&
+      input.assignedCounsellorId !== undefined &&
+      input.assignedCounsellorId !== target.assignedCounsellorId;
+
+    await logActivity({
+      entityType: 'customer',
+      entityId: id,
+      clientId: id,
+      title: isReassigned ? 'Client Employee Reassigned' : 'Client Profile Updated',
+      description: isReassigned
+        ? `${input.fullName ?? target.fullName} (${target.customerCode}) reassigned from ${getCounsellorName(target.assignedCounsellorId)} to ${getCounsellorName(input.assignedCounsellorId ?? '')}.`
+        : `Updated details for ${input.fullName ?? target.fullName} (${target.customerCode}).`,
+    });
+
+    await refreshData();
+  };
+
+  const deleteCustomer = async (id: string): Promise<void> => {
+    if (!permissions.canDelete('clients')) {
+      throw new Error('Permission denied: you do not have access to delete clients.');
+    }
+    setDbError(null);
+    const target = customers.find((c) => c.id === id);
+    const { error } = await supabase.from('clients').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'customer',
+        entityId: id,
+        title: 'Client Removed',
+        description: `Deleted client profile ${target.fullName} (${target.customerCode}).`,
+      });
+    }
+    await refreshData();
+  };
+
+  const addCounsellor = async (input: CounsellorMutationInput): Promise<Counsellor> => {
+    setDbError(null);
+    const res = await fetch('/api/admin/employees', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      const msg = json.error || 'Failed to add employee.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+    await refreshData();
+    return mapCounsellor(json.counsellor as DbCounsellorRow);
+  };
+
+  const updateCounsellor = async (
+    id: string,
+    input: Partial<CounsellorMutationInput>
+  ): Promise<void> => {
+    setDbError(null);
+    const res = await fetch('/api/admin/employees', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, ...input }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      const msg = json.error || 'Failed to update employee.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+    await refreshData();
+  };
+
+  const deleteCounsellor = async (id: string): Promise<void> => {
+    setDbError(null);
+    const res = await fetch(`/api/admin/employees?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      const msg = json.error || 'Failed to delete employee.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+    await refreshData();
+  };
+
+  const assignLeadToCounsellor = async (
+    leadId: string,
+    counsellorId: string
+  ): Promise<void> => {
+    if (!permissions.canReassignRecords) return;
+    await updateLead(leadId, { assignedCounsellorId: counsellorId });
+  };
+
+  const assignCustomerToCounsellor = async (
+    customerId: string,
+    counsellorId: string
+  ): Promise<void> => {
+    if (!permissions.canReassignRecords) return;
+    await updateCustomer(customerId, { assignedCounsellorId: counsellorId });
+  };
+
+  const deactivateCounsellorAccess = async (counsellorId: string): Promise<void> => {
+    await updateCounsellor(counsellorId, { status: 'Inactive', enableLogin: false });
+  };
+
+  const reactivateCounsellorAccess = async (counsellorId: string): Promise<void> => {
+    await updateCounsellor(counsellorId, { status: 'Active', enableLogin: true });
+  };
+
+  const reassignCounsellorCaseload = async (
+    fromCounsellorId: string,
+    toCounsellorId: string,
+    options: { includeLeads: boolean; includeCustomers: boolean; note?: string }
+  ): Promise<{ movedLeads: number; movedCustomers: number }> => {
+    setDbError(null);
+    const { data, error } = await supabase.rpc('reassign_counsellor_caseload', {
+      p_from_counsellor_id: fromCounsellorId,
+      p_to_counsellor_id: toCounsellorId,
+      p_include_leads: options.includeLeads,
+      p_include_clients: options.includeCustomers,
+      p_note: options.note?.trim() || null,
+    });
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    await refreshData();
+    return {
+      movedLeads: Number(data?.movedLeads ?? 0),
+      movedCustomers: Number(data?.movedCustomers ?? 0),
+    };
+  };
+
+  const addQuotation = async (
+    input: Omit<
+      Quotation,
+      'id' | 'quotationNumber' | 'totalAmount' | 'createdAt' | 'updatedAt'
+    > & { quotationNumber?: string }
+  ): Promise<Quotation> => {
+    setDbError(null);
+    const today = todayISO();
+
+    const { data, error } = await supabase
+      .rpc('create_quotation_auto', {
+        p_subject_type: input.subjectType,
+        p_lead_id: input.subjectType === 'Lead' ? input.subjectId : null,
+        p_client_id: input.subjectType === 'Customer' ? input.subjectId : null,
+        p_subject_name: input.subjectName,
+        p_subject_email: input.subjectEmail ?? null,
+        p_subject_phone: input.subjectPhone ?? null,
+        p_destination_country: input.destinationCountry,
+        p_visa_category: input.visaCategory,
+        p_service_category: input.serviceCategory,
+        p_service_description: input.serviceDescription,
+        p_consultancy_fee: input.consultancyFee,
+        p_additional_charges: input.additionalCharges,
+        p_discount: input.discount,
+        p_created_date: input.createdDate || today,
+        p_expiry_date: input.expiryDate,
+        p_status: input.status,
+        p_notes: input.notes ?? '',
+      })
+      .single<DbQuotationRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to create quotation.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await refreshData();
+    return mapQuotation(data, invoices);
+  };
+
+  const updateQuotation = async (id: string, input: Partial<Quotation>): Promise<void> => {
+    setDbError(null);
+    const target = quotations.find((q) => q.id === id);
+    if (!target) return;
+    const fee = input.consultancyFee ?? target.consultancyFee;
+    const charges = input.additionalCharges ?? target.additionalCharges;
+    const discount = input.discount ?? target.discount;
+    const totalAmount = Math.max(0, Number((fee + charges - discount).toFixed(2)));
+    const nextSubjectType = input.subjectType ?? target.subjectType;
+    const nextSubjectId = input.subjectId ?? target.subjectId;
+
+    const { error } = await supabase
+      .from('quotations')
+      .update({
+        subject_type: nextSubjectType,
+        lead_id: nextSubjectType === 'Lead' ? nextSubjectId : null,
+        client_id: nextSubjectType === 'Customer' ? nextSubjectId : null,
+        ...(input.subjectName !== undefined ? { subject_name: input.subjectName } : {}),
+        ...(input.subjectEmail !== undefined ? { subject_email: input.subjectEmail || null } : {}),
+        ...(input.subjectPhone !== undefined ? { subject_phone: input.subjectPhone || null } : {}),
+        ...(input.destinationCountry !== undefined
+          ? { destination_country: input.destinationCountry }
+          : {}),
+        ...(input.visaCategory !== undefined ? { visa_category: input.visaCategory } : {}),
+        ...(input.serviceCategory !== undefined
+          ? { service_category: input.serviceCategory }
+          : {}),
+        ...(input.serviceDescription !== undefined
+          ? { service_description: input.serviceDescription }
+          : {}),
+        consultancy_fee: fee,
+        additional_charges: charges,
+        discount,
+        total_amount: totalAmount,
+        ...(input.createdDate !== undefined ? { created_date: input.createdDate } : {}),
+        ...(input.expiryDate !== undefined ? { expiry_date: input.expiryDate } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      })
+      .eq('id', id);
+
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    await logActivity({
+      entityType: 'quotation',
+      entityId: id,
+      leadId: nextSubjectType === 'Lead' ? nextSubjectId : undefined,
+      clientId: nextSubjectType === 'Customer' ? nextSubjectId : undefined,
+      title: 'Quotation Updated',
+      description: `Updated ${target.quotationNumber} for ${input.subjectName ?? target.subjectName} (${input.status ?? target.status}).`,
+    });
+
+    await refreshData();
+  };
+
+  const deleteQuotation = async (id: string): Promise<void> => {
+    if (!permissions.canDelete('quotations')) {
+      throw new Error('Permission denied: you do not have access to delete quotations.');
+    }
+    setDbError(null);
+    const target = quotations.find((q) => q.id === id);
+    const { error } = await supabase.from('quotations').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'quotation',
+        entityId: id,
+        title: 'Quotation Deleted',
+        description: `Removed quotation ${target.quotationNumber} (${target.subjectName}).`,
+      });
+    }
+    await refreshData();
+  };
+
+  const convertQuotationToInvoice = async (quotationId: string): Promise<Invoice | null> => {
+    if (!permissions.canConvertQuotationToInvoice) return null;
+    setDbError(null);
+
+    const quotation = quotations.find((q) => q.id === quotationId);
+    if (!quotation || quotation.status !== 'Accepted') return null;
+
+    const existingInvoice =
+      (quotation.convertedInvoiceId
+        ? invoices.find((inv) => inv.id === quotation.convertedInvoiceId)
+        : undefined) ?? invoices.find((inv) => inv.sourceQuotationId === quotationId);
+
+    if (existingInvoice) return existingInvoice;
+
+    let resolvedCustomer: Customer | null = null;
+    if (quotation.subjectType === 'Customer') {
+      resolvedCustomer = customers.find((c) => c.id === quotation.subjectId) ?? null;
+    } else {
+      const linkedLead = leads.find((l) => l.id === quotation.subjectId);
+      if (linkedLead) {
+        const matchingCustomer = findMatchingCustomerForLead(linkedLead);
+        resolvedCustomer = await convertLeadToCustomer(linkedLead.id, {
+          linkCustomerId: matchingCustomer?.id,
+          force: true,
+        });
+      }
+    }
+
+    if (!resolvedCustomer) {
+      throw new Error('Could not resolve a Client record for this quotation.');
+    }
+
+    const today = todayISO();
+    const dueDate = addDaysISO(today, settings.application.invoiceDueDays || 14);
+
+    const { data: createdRow, error: invError } = await supabase
+      .rpc('create_invoice_auto', {
+        p_client_id: resolvedCustomer.id,
+        p_source_quotation_id: quotation.id,
+        p_service_category: quotation.serviceCategory,
+        p_service_description: `${quotation.serviceCategory} — ${quotation.visaCategory} (${quotation.destinationCountry})${
+          quotation.serviceDescription ? `: ${quotation.serviceDescription}` : ''
+        }`,
+        p_invoice_date: today,
+        p_due_date: dueDate,
+        p_total_amount: quotation.totalAmount,
+        p_amount_paid: 0,
+        p_status: 'Pending',
+        p_notes:
+          quotation.notes || `Generated from accepted quotation ${quotation.quotationNumber}.`,
+      })
+      .single<DbInvoiceRow>();
+
+    if (invError || !createdRow) {
+      const msg = invError?.message ?? 'Failed to convert quotation into invoice.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await refreshData();
+    return mapInvoice(createdRow, [resolvedCustomer], [], new Map());
+  };
+
+  const addInvoice = async (
+    input: Omit<
+      Invoice,
+      'id' | 'invoiceNumber' | 'amountPaid' | 'balanceDue' | 'paymentHistory' | 'createdAt' | 'updatedAt'
+    > & {
+      invoiceNumber?: string;
+      amountPaid?: number;
+      paymentHistory?: InvoicePaymentRecord[];
+    }
+  ): Promise<Invoice> => {
+    if (!permissions.canCreate('invoices')) {
+      throw new Error('Permission denied: you do not have access to create invoices.');
+    }
+    setDbError(null);
+    const today = todayISO();
+
+    const { data, error } = await supabase
+      .rpc('create_invoice_auto', {
+        p_client_id: input.customerId,
+        p_source_quotation_id: input.sourceQuotationId || null,
+        p_service_category: input.serviceCategory ?? null,
+        p_service_description: input.serviceDescription,
+        p_invoice_date: input.invoiceDate || today,
+        p_due_date: input.dueDate,
+        p_total_amount: input.totalAmount,
+        p_amount_paid: input.amountPaid ?? 0,
+        p_status: input.status ?? 'Pending',
+        p_notes: input.notes ?? '',
+      })
+      .single<DbInvoiceRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to create invoice.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await refreshData();
+    return mapInvoice(data, customers, [], new Map());
+  };
+
+  const updateInvoice = async (id: string, input: Partial<Invoice>): Promise<void> => {
+    if (!permissions.canEdit('invoices')) {
+      throw new Error('Permission denied: you do not have access to edit invoices.');
+    }
+    setDbError(null);
+    const target = invoices.find((i) => i.id === id);
+    if (!target) return;
+
+    const totalAmount = Math.max(
+      0,
+      Number((input.totalAmount ?? target.totalAmount).toFixed(2))
+    );
+    const amountPaid = Math.min(
+      totalAmount,
+      Math.max(0, Number((input.amountPaid ?? target.amountPaid).toFixed(2)))
+    );
+    const balanceDue = Math.max(0, Number((totalAmount - amountPaid).toFixed(2)));
+    const dueDate = input.dueDate ?? target.dueDate;
+    const status = computeInvoiceStatus(
+      totalAmount,
+      amountPaid,
+      dueDate,
+      input.status ?? target.status
+    );
+
+    const { error } = await supabase
+      .from('invoices')
+      .update({
+        ...(input.customerId !== undefined ? { client_id: input.customerId } : {}),
+        ...(input.sourceQuotationId !== undefined
+          ? { source_quotation_id: input.sourceQuotationId || null }
+          : {}),
+        ...(input.serviceCategory !== undefined
+          ? { service_category: input.serviceCategory || null }
+          : {}),
+        ...(input.serviceDescription !== undefined
+          ? { service_description: input.serviceDescription }
+          : {}),
+        ...(input.invoiceDate !== undefined ? { invoice_date: input.invoiceDate } : {}),
+        due_date: dueDate,
+        total_amount: totalAmount,
+        amount_paid: amountPaid,
+        balance_due: balanceDue,
+        status,
+        ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      })
+      .eq('id', id);
+
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    await logActivity({
+      entityType: 'invoice',
+      entityId: id,
+      clientId: input.customerId ?? target.customerId,
+      title: 'Invoice Updated',
+      description: `Updated ${target.invoiceNumber} for ${input.customerName ?? target.customerName}.`,
+    });
+
+    await refreshData();
+  };
+
+  const deleteInvoice = async (id: string): Promise<void> => {
+    if (!permissions.canDelete('invoices')) {
+      throw new Error('Permission denied: you do not have access to delete invoices.');
+    }
+    setDbError(null);
+    const target = invoices.find((i) => i.id === id);
+    const { error } = await supabase.from('invoices').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'invoice',
+        entityId: id,
+        title: 'Invoice Deleted',
+        description: `Removed invoice ${target.invoiceNumber} (${target.customerName}).`,
+      });
+    }
+    await refreshData();
+  };
+
+  const recordInvoicePayment = async (
+    invoiceId: string,
+    payment: Omit<InvoicePaymentRecord, 'id'>
+  ): Promise<Invoice | null> => {
+    if (!permissions.canEdit('invoices')) {
+      throw new Error('Permission denied: you do not have access to record invoice payments.');
+    }
+    setDbError(null);
+    const { data, error } = await supabase.rpc('record_invoice_payment', {
+      p_invoice_id: invoiceId,
+      p_amount: payment.amount,
+      p_payment_date: payment.paymentDate,
+      p_method: payment.method,
+      p_reference: payment.reference ?? null,
+      p_notes: payment.notes ?? null,
+    });
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    await refreshData();
+    return data ? mapInvoice(data as DbInvoiceRow, customers, [], new Map()) : null;
+  };
+
+  const addAppointment = async (input: Omit<Appointment, 'id'>): Promise<Appointment> => {
+    setDbError(null);
+    const counsellorId = permissions.isCounsellor
+      ? session.counsellorId || input.counsellorId
+      : input.counsellorId;
+
+    const { data, error } = await supabase
+      .from('appointments')
+      .insert({
+        client_id: input.customerId,
+        counsellor_id: counsellorId,
+        appointment_date: input.date,
+        appointment_time: input.time,
+        type: input.type,
+        location_or_link: input.locationOrLink,
+        status: input.status,
+        notes: input.notes ?? '',
+        created_by: session.userId || null,
+      })
+      .select()
+      .single<DbAppointmentRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to schedule appointment.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    await logActivity({
+      entityType: 'appointment',
+      entityId: data.id,
+      clientId: data.client_id,
+      title: 'Appointment Scheduled',
+      description: `${data.type} for ${input.customerName} on ${data.appointment_date} at ${data.appointment_time}.`,
+    });
+
+    await refreshData();
+    return mapAppointment(data, customers, counsellors);
+  };
+
+  const updateAppointment = async (
+    id: string,
+    input: Partial<Appointment>
+  ): Promise<void> => {
+    setDbError(null);
+    const target = appointments.find((a) => a.id === id);
+    if (!target) return;
+
+    const payload: Record<string, unknown> = {
+      ...(input.customerId !== undefined ? { client_id: input.customerId } : {}),
+      ...(permissions.isAdmin && input.counsellorId !== undefined
+        ? { counsellor_id: input.counsellorId }
+        : {}),
+      ...(input.date !== undefined ? { appointment_date: input.date } : {}),
+      ...(input.time !== undefined ? { appointment_time: input.time } : {}),
+      ...(input.type !== undefined ? { type: input.type } : {}),
+      ...(input.locationOrLink !== undefined
+        ? { location_or_link: input.locationOrLink }
+        : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    };
+
+    const { error } = await supabase.from('appointments').update(payload).eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    await logActivity({
+      entityType: 'appointment',
+      entityId: id,
+      clientId: input.customerId ?? target.customerId,
+      title: 'Appointment Updated',
+      description: `Updated ${target.type} for ${input.customerName ?? target.customerName}.`,
+    });
+
+    await refreshData();
+  };
+
+  const cancelAppointment = async (id: string): Promise<void> => {
+    setDbError(null);
+    const target = appointments.find((a) => a.id === id);
+    const { error } = await supabase
+      .from('appointments')
+      .update({ status: 'Cancelled' })
+      .eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'appointment',
+        entityId: id,
+        clientId: target.customerId,
+        title: 'Appointment Cancelled',
+        description: `Cancelled ${target.type} for ${target.customerName} (${target.date}).`,
+      });
+    }
+    await refreshData();
+  };
+
+  const deleteAppointment = async (id: string): Promise<void> => {
+    if (!permissions.canDelete('appointments')) {
+      throw new Error('Permission denied: you do not have access to delete appointments.');
+    }
+    setDbError(null);
+    const target = appointments.find((a) => a.id === id);
+    const { error } = await supabase.from('appointments').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      await logActivity({
+        entityType: 'appointment',
+        entityId: id,
+        title: 'Appointment Removed',
+        description: `Removed appointment for ${target.customerName} (${target.date}).`,
+      });
+    }
+    await refreshData();
+  };
+
+  const syncLeadNextFollowUp = useCallback(
+    async (leadId: string) => {
+      const { data: openRows } = await supabase
+        .from('follow_ups')
+        .select('follow_up_date')
+        .eq('lead_id', leadId)
+        .neq('status', 'Completed')
+        .order('follow_up_date', { ascending: true })
+        .limit(1);
+      const nextDate = openRows?.[0]?.follow_up_date ?? null;
+      await supabase
+        .from('leads')
+        .update({ next_follow_up_at: nextDate })
+        .eq('id', leadId);
+    },
+    [supabase]
+  );
+
+  const addFollowUp = async (input: Omit<FollowUp, 'id'>): Promise<FollowUp> => {
+    setDbError(null);
+    const counsellorId = permissions.isCounsellor
+      ? session.counsellorId || null
+      : input.assignedCounsellorId || null;
+    const isLead = input.subjectType === 'Lead';
+    const leadId = isLead ? input.leadId ?? input.subjectId : null;
+    const clientId = !isLead ? input.subjectId : null;
+
+    const { data, error } = await supabase
+      .from('follow_ups')
+      .insert({
+        subject_type: input.subjectType,
+        lead_id: leadId,
+        client_id: clientId,
+        subject_name: input.subjectName,
+        assigned_counsellor_id: counsellorId,
+        follow_up_date: input.followUpDate,
+        follow_up_time: input.followUpTime || null,
+        type: input.type,
+        notes: input.notes,
+        status: input.status,
+        created_by: session.userId || null,
+      })
+      .select()
+      .single<DbFollowUpRow>();
+
+    if (error || !data) {
+      const msg = error?.message ?? 'Failed to add follow-up.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+
+    if (leadId) await syncLeadNextFollowUp(leadId);
+
+    await logActivity({
+      entityType: isLead ? 'lead' : 'customer',
+      entityId: input.subjectId,
+      leadId: leadId ?? undefined,
+      clientId: clientId ?? undefined,
+      title: 'Follow-up Scheduled',
+      description: `${data.type} scheduled for ${data.subject_name} on ${data.follow_up_date}${data.follow_up_time ? ` at ${data.follow_up_time}` : ''}.`,
+    });
+
+    await refreshData();
+    return mapFollowUp(data, counsellors);
+  };
+
+  const updateFollowUp = async (id: string, input: Partial<FollowUp>): Promise<void> => {
+    setDbError(null);
+    const existing = followUps.find((f) => f.id === id);
+    const payload: Record<string, unknown> = {
+      ...(input.followUpDate !== undefined ? { follow_up_date: input.followUpDate } : {}),
+      ...(input.followUpTime !== undefined
+        ? { follow_up_time: input.followUpTime || null }
+        : {}),
+      ...(input.type !== undefined ? { type: input.type } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(permissions.canReassignRecords && input.assignedCounsellorId !== undefined
+        ? { assigned_counsellor_id: input.assignedCounsellorId || null }
+        : {}),
+    };
+
+    const { error } = await supabase.from('follow_ups').update(payload).eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (existing?.leadId) await syncLeadNextFollowUp(existing.leadId);
+    await refreshData();
+  };
+
+  const completeFollowUp = async (id: string): Promise<void> => {
+    setDbError(null);
+    const target = followUps.find((f) => f.id === id);
+    const today = todayISO();
+    const { error } = await supabase
+      .from('follow_ups')
+      .update({ status: 'Completed', completed_at: today })
+      .eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+
+    if (target) {
+      const leadTargetId =
+        target.leadId ?? (target.subjectType === 'Lead' ? target.subjectId : '');
+      if (leadTargetId) {
+        await supabase
+          .from('leads')
+          .update({ last_contact_date: today })
+          .eq('id', leadTargetId);
+        await syncLeadNextFollowUp(leadTargetId);
+      }
+
+      await logActivity({
+        entityType: target.subjectType === 'Lead' ? 'lead' : 'customer',
+        entityId: target.subjectId,
+        leadId: leadTargetId || undefined,
+        clientId: target.subjectType === 'Customer' ? target.subjectId : undefined,
+        title: 'Follow-up Completed',
+        description: `Completed ${target.type} follow-up with ${target.subjectName}.`,
+      });
+    }
+    await refreshData();
+  };
+
+  const deleteFollowUp = async (id: string): Promise<void> => {
+    setDbError(null);
+    const target = followUps.find((f) => f.id === id);
+    const { error } = await supabase.from('follow_ups').delete().eq('id', id);
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    if (target) {
+      const leadTargetId =
+        target.leadId ?? (target.subjectType === 'Lead' ? target.subjectId : '');
+      if (leadTargetId) await syncLeadNextFollowUp(leadTargetId);
+
+      await logActivity({
+        entityType: target.subjectType === 'Lead' ? 'lead' : 'customer',
+        entityId: target.subjectId,
+        leadId: leadTargetId || undefined,
+        clientId: target.subjectType === 'Customer' ? target.subjectId : undefined,
+        title: 'Follow-up Removed',
+        description: `Removed follow-up task for ${target.subjectName}.`,
+      });
+    }
+    await refreshData();
+  };
+
+  const setTheme = async (mode: ThemeMode): Promise<void> => {
+    setThemeState(mode);
+    applyThemeDOM(mode);
+    if (!session.authenticated || !session.userId) return;
+
+    const { error } = await supabase
+      .from('profiles')
+      .update({ theme_preference: mode })
+      .eq('id', session.userId);
+    if (error) {
+      setDbError(error.message);
+    }
+  };
+
+  const updateSettings = async (next: AppSettings): Promise<void> => {
+    if (!permissions.canAccessAdminSettings) return;
+    setDbError(null);
+    const sanitized = {
+      general: next.general,
+      company: next.company,
+      notifications: next.notifications,
+      display: next.display,
+      application: next.application,
+      immigrationJourney: next.immigrationJourney,
+      serviceCatalog: next.serviceCatalog,
+    };
+    const { error } = await supabase
+      .from('workspace_settings')
+      .upsert({ id: 1, settings: sanitized });
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    setSettings(mergeSettings(sanitized, theme, session.role));
+  };
+
+  const resetSettings = async (): Promise<void> => {
+    await updateSettings(defaultSettings);
+  };
+
+  const updatePermissionsConfig = async (payload: {
+    globalModules?: GlobalModuleAvailability;
+    counsellorId?: string;
+    permissions?: EmployeePermissionMap;
+  }): Promise<void> => {
+    if (!permissions.isAdmin) {
+      throw new Error('Forbidden: Admin access required.');
+    }
+    setDbError(null);
+    const res = await fetch('/api/admin/permissions', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      const msg = json.error || 'Failed to save permissions.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+    await refreshData();
+  };
+
+  const updateDocumentNumbering = async (
+    config: Omit<DocumentNumberingConfig, 'nextSequence' | 'lastSequenceYear'>
+  ): Promise<DocumentNumberingConfig> => {
+    if (!permissions.isAdmin) {
+      throw new Error('Forbidden: Admin access required.');
+    }
+    setDbError(null);
+    const res = await fetch('/api/admin/document-numbering', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      const msg = json.error || 'Failed to save numbering configuration.';
+      setDbError(msg);
+      throw new Error(msg);
+    }
+    await refreshData();
+    return json.config as DocumentNumberingConfig;
+  };
+
+  const signInWithPassword = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    setAuthNotice(null);
+    setDbError(null);
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    if (error || !data.user) {
+      return { ok: false, error: error?.message ?? 'Invalid login credentials.' };
+    }
+
+    // If this was the first confirmed user before any Admin existed, complete initial Admin claim safely
+    const { data: hasAdmin } = await supabase.rpc('has_admin_account');
+    if (hasAdmin === false) {
+      await supabase.rpc('claim_initial_admin', {
+        p_full_name: null,
+      });
+    }
+
+    await loadWorkspaceData(data.user.id);
+    return { ok: true };
+  };
+
+  const logout = async (reason?: string): Promise<void> => {
+    if (reason) setAuthNotice(reason);
+    await supabase.auth.signOut();
+    resetEmptyState();
+  };
+
+  // Safe one-time migration of existing localStorage records into Supabase (Admin only)
+  const importLegacyLocalData = async (): Promise<{
+    ok: boolean;
+    error?: string;
+    summary?: string;
+  }> => {
+    if (!permissions.isAdmin) {
+      return { ok: false, error: 'Only Admin can migrate legacy local data.' };
+    }
+    const legacy = readLegacyLocalCRMData();
+    if (!legacy) {
+      setHasLegacyLocalData(false);
+      return { ok: false, error: 'No localStorage CRM records found.' };
+    }
+
+    try {
+      const counsellorMap = new Map<string, string>();
+      const leadMap = new Map<string, string>();
+      const clientMap = new Map<string, string>();
+      const quotationMap = new Map<string, string>();
+
+      for (const c of legacy.counsellors) {
+        const { data } = await supabase
+          .from('counsellors')
+          .upsert(
+            {
+              name: c.name,
+              email: c.email.toLowerCase(),
+              phone: c.phone,
+              specialization: c.specialization,
+              status: c.status,
+              avatar_initials: c.avatarInitials || getInitials(c.name) || 'CN',
+              joined_date: c.joinedDate || todayISO(),
+              target_conversions: c.targetConversions || 12,
+              account_enabled: false,
+            },
+            { onConflict: 'email' }
+          )
+          .select('id')
+          .single();
+        if (data?.id) counsellorMap.set(c.id, data.id);
+      }
+
+      for (const l of legacy.leads) {
+        const { data } = await supabase
+          .from('leads')
+          .insert({
+            full_name: l.fullName,
+            email: l.email,
+            phone: l.phone,
+            country: l.country,
+            interested_destination: l.interestedDestination,
+            interested_visa_type: l.interestedVisaType,
+            service_category: l.serviceCategory ?? 'Study Abroad',
+            source: l.source,
+            assigned_counsellor_id: l.assignedCounsellorId
+              ? counsellorMap.get(l.assignedCounsellorId) ?? null
+              : null,
+            stage: l.stage,
+            status: l.status,
+            notes: l.notes ?? '',
+            negotiation_notes: l.negotiationNotes ?? null,
+            created_date: l.createdDate || todayISO(),
+            last_contact_date: l.lastContactDate || null,
+            next_follow_up_at: l.nextFollowUpAt || null,
+            lost_reason: l.lostReason ?? null,
+            lost_reason_notes: l.lostReasonNotes ?? null,
+            lost_at: l.lostAt || null,
+            converted_at: l.convertedAt || null,
+            created_by: session.userId,
+          })
+          .select('id')
+          .single();
+        if (data?.id) leadMap.set(l.id, data.id);
+      }
+
+      for (const cust of legacy.customers) {
+        const mappedLeadId = cust.sourceLeadId ? leadMap.get(cust.sourceLeadId) ?? null : null;
+        const { data } = await supabase
+          .from('clients')
+          .insert({
+            client_code: cust.customerCode,
+            source_lead_id: mappedLeadId,
+            full_name: cust.fullName,
+            email: cust.email,
+            phone: cust.phone,
+            date_of_birth: cust.dateOfBirth || null,
+            nationality: cust.nationality,
+            passport_number: cust.passportNumber,
+            current_country: cust.currentCountry,
+            interested_destination: cust.interestedDestination,
+            visa_category: cust.visaCategory,
+            service_category: cust.serviceCategory ?? 'Study Abroad',
+            journey_step: cust.journeyStep ?? 'Counselling and Consultation',
+            assigned_counsellor_id: cust.assignedCounsellorId
+              ? counsellorMap.get(cust.assignedCounsellorId) ?? null
+              : null,
+            status: cust.status,
+            joined_date: cust.joinedDate || todayISO(),
+            notes: cust.notes ?? '',
+            created_by: session.userId,
+          })
+          .select('id')
+          .single();
+        if (data?.id) {
+          clientMap.set(cust.id, data.id);
+          if (mappedLeadId) {
+            await supabase
+              .from('leads')
+              .update({ converted_client_id: data.id })
+              .eq('id', mappedLeadId);
+          }
+        }
+      }
+
+      for (const q of legacy.quotations) {
+        const leadId = q.subjectType === 'Lead' ? leadMap.get(q.subjectId) ?? null : null;
+        const clientId = q.subjectType === 'Customer' ? clientMap.get(q.subjectId) ?? null : null;
+        if (!leadId && !clientId) continue;
+        const { data } = await supabase
+          .from('quotations')
+          .insert({
+            quotation_number: q.quotationNumber,
+            subject_type: q.subjectType,
+            lead_id: leadId,
+            client_id: clientId,
+            subject_name: q.subjectName,
+            subject_email: q.subjectEmail ?? null,
+            subject_phone: q.subjectPhone ?? null,
+            destination_country: q.destinationCountry,
+            visa_category: q.visaCategory,
+            service_category: q.serviceCategory,
+            service_description: q.serviceDescription,
+            consultancy_fee: q.consultancyFee,
+            additional_charges: q.additionalCharges,
+            discount: q.discount,
+            total_amount: q.totalAmount,
+            created_date: q.createdDate,
+            expiry_date: q.expiryDate,
+            status: q.status,
+            notes: q.notes ?? '',
+            converted_at: q.convertedAt || null,
+            created_by: session.userId,
+          })
+          .select('id')
+          .single();
+        if (data?.id) quotationMap.set(q.id, data.id);
+      }
+
+      for (const inv of legacy.invoices) {
+        const mappedClient = clientMap.get(inv.customerId);
+        if (!mappedClient) continue;
+        const mappedQuote = inv.sourceQuotationId
+          ? quotationMap.get(inv.sourceQuotationId) ?? null
+          : null;
+        const { data: invRow } = await supabase
+          .from('invoices')
+          .insert({
+            invoice_number: inv.invoiceNumber,
+            client_id: mappedClient,
+            source_quotation_id: mappedQuote,
+            service_category: inv.serviceCategory ?? null,
+            service_description: inv.serviceDescription,
+            invoice_date: inv.invoiceDate,
+            due_date: inv.dueDate,
+            total_amount: inv.totalAmount,
+            amount_paid: inv.amountPaid,
+            balance_due: inv.balanceDue,
+            status: inv.status,
+            notes: inv.notes ?? '',
+            created_by: session.userId,
+          })
+          .select('id')
+          .single();
+
+        if (invRow?.id && inv.paymentHistory.length > 0) {
+          for (const p of inv.paymentHistory) {
+            await supabase.from('invoice_payments').insert({
+              invoice_id: invRow.id,
+              amount: p.amount,
+              payment_date: p.paymentDate,
+              method: p.method,
+              reference: p.reference ?? null,
+              notes: p.notes ?? null,
+              recorded_by: session.userId,
+            });
+          }
+        }
+      }
+
+      for (const apt of legacy.appointments) {
+        const mappedClient = clientMap.get(apt.customerId);
+        const mappedCounsellor = counsellorMap.get(apt.counsellorId);
+        if (!mappedClient || !mappedCounsellor) continue;
+        await supabase.from('appointments').insert({
+          client_id: mappedClient,
+          counsellor_id: mappedCounsellor,
+          appointment_date: apt.date,
+          appointment_time: apt.time,
+          type: apt.type,
+          location_or_link: apt.locationOrLink,
+          status: apt.status,
+          notes: apt.notes ?? '',
+          created_by: session.userId,
+        });
+      }
+
+      for (const fu of legacy.followUps) {
+        const leadId = fu.subjectType === 'Lead' ? leadMap.get(fu.subjectId) ?? null : null;
+        const clientId = fu.subjectType === 'Customer' ? clientMap.get(fu.subjectId) ?? null : null;
+        if (!leadId && !clientId) continue;
+        await supabase.from('follow_ups').insert({
+          subject_type: fu.subjectType,
+          lead_id: leadId,
+          client_id: clientId,
+          subject_name: fu.subjectName,
+          assigned_counsellor_id: fu.assignedCounsellorId
+            ? counsellorMap.get(fu.assignedCounsellorId) ?? null
+            : null,
+          follow_up_date: fu.followUpDate,
+          follow_up_time: fu.followUpTime || null,
+          type: fu.type,
+          notes: fu.notes,
+          status: fu.status,
+          completed_at: fu.completedAt || null,
+          created_by: session.userId,
+        });
+      }
+
+      clearLegacyLocalCRMData();
+      setHasLegacyLocalData(false);
+      await refreshData();
+      return {
+        ok: true,
+        summary: `Migrated ${legacy.counsellors.length} counsellors, ${legacy.leads.length} leads, ${legacy.customers.length} clients, ${legacy.quotations.length} quotations, and ${legacy.invoices.length} invoices into Supabase.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to migrate local data.',
+      };
+    }
+  };
+
+  const dismissLegacyLocalData = () => {
+    clearLegacyLocalCRMData();
+    setHasLegacyLocalData(false);
+  };
+
+  return (
+    <CRMContext.Provider
+      value={{
+        leads,
+        customers,
+        counsellors,
+        quotations,
+        invoices,
+        appointments,
+        followUps,
+        activities,
+        settings,
+        isLoadingAuth,
+        isLoadingData,
+        dbError,
+        clearDbError: () => setDbError(null),
+        refreshData,
+        getCounsellorName,
+        addLead,
+        updateLead,
+        moveLeadStage,
+        markLeadAsLost,
+        deleteLead,
+        findMatchingCustomerForLead,
+        convertLeadToCustomer,
+        addCustomer,
+        updateCustomer,
+        deleteCustomer,
+        addCounsellor,
+        updateCounsellor,
+        deleteCounsellor,
+        assignLeadToCounsellor,
+        assignCustomerToCounsellor,
+        deactivateCounsellorAccess,
+        reactivateCounsellorAccess,
+        reassignCounsellorCaseload,
+        addQuotation,
+        updateQuotation,
+        deleteQuotation,
+        convertQuotationToInvoice,
+        addInvoice,
+        updateInvoice,
+        deleteInvoice,
+        recordInvoicePayment,
+        addAppointment,
+        updateAppointment,
+        cancelAppointment,
+        deleteAppointment,
+        addFollowUp,
+        updateFollowUp,
+        completeFollowUp,
+        deleteFollowUp,
+        updateSettings,
+        resetSettings,
+        theme,
+        activeRole: session.role,
+        session,
+        permissions,
+        globalModuleAvailability,
+        employeePermissionsByCounsellor,
+        updatePermissionsConfig,
+        documentNumbering,
+        updateDocumentNumbering,
+        currentCounsellor,
+        authNotice,
+        clearAuthNotice: () => setAuthNotice(null),
+        signInWithPassword,
+        logout,
+        setTheme,
+        hasLegacyLocalData,
+        importLegacyLocalData,
+        dismissLegacyLocalData,
+      }}
+    >
+      {children}
+    </CRMContext.Provider>
+  );
+}
+
+export function useCRM() {
+  const ctx = useContext(CRMContext);
+  if (!ctx) {
+    throw new Error('useCRM must be used within a CRMProvider');
+  }
+  return ctx;
+}
