@@ -76,7 +76,8 @@ export function OverviewActivitySections() {
                           {lead.fullName}
                         </p>
                         <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          {lead.country} → {lead.interestedDestination} · {lead.interestedVisaType}
+                          {lead.currentCity ? `${lead.currentCity} → ` : ''}
+                          {lead.interestedDestination} · {lead.interestedVisaType}
                         </p>
                       </div>
                     </div>

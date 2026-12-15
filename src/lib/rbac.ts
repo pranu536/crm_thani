@@ -20,6 +20,7 @@ import {
   buildAllPermittedEmployeePermissions,
   buildDefaultGlobalModuleAvailability,
   findModuleForPath,
+  hasLeadManageAllPermission,
   normalizeEmployeePermissions,
   normalizeGlobalModuleAvailability,
 } from '@/lib/permissions';
@@ -37,6 +38,8 @@ export interface RolePermissions {
   canDelete: (moduleKey: CrmModuleKey) => boolean;
   canManageCounsellors: boolean;
   canReassignRecords: boolean;
+  canManageAllLeads: boolean;
+  canAssignLeads: boolean;
   canManageInvoices: boolean;
   canConvertQuotationToInvoice: boolean;
   canAccessReports: boolean;
@@ -68,6 +71,12 @@ export function getRolePermissions(
       ? normalizeEmployeePermissions(employeePermissions ?? DEFAULT_EMPLOYEE_PERMISSIONS, false)
       : normalizeEmployeePermissions({}, false);
 
+  const canManageAllLeads =
+    isAdmin ||
+    (isEmployee &&
+      normalizedGlobal.leads !== false &&
+      hasLeadManageAllPermission(modulePermissions));
+
   const can = (moduleKey: CrmModuleKey, action: PermissionAction): boolean => {
     if (!session.authenticated) return false;
     if (isAdmin) return true;
@@ -76,6 +85,14 @@ export function getRolePermissions(
     const modDef = CRM_MODULE_REGISTRY.find((m) => m.key === moduleKey);
     if (modDef?.adminOnly) return false;
     if (normalizedGlobal[moduleKey] === false) return false;
+
+    if (
+      moduleKey === 'leads' &&
+      canManageAllLeads &&
+      (action === 'view' || action === 'create' || action === 'edit')
+    ) {
+      return true;
+    }
 
     const entry = modulePermissions[moduleKey];
     if (!entry || !entry.view) return false;
@@ -96,6 +113,8 @@ export function getRolePermissions(
     canDelete: (m) => can(m, 'delete'),
     canManageCounsellors: isAdmin,
     canReassignRecords: isAdmin,
+    canManageAllLeads,
+    canAssignLeads: isAdmin || canManageAllLeads,
     canManageInvoices: isAdmin || can('invoices', 'create') || can('invoices', 'edit'),
     canConvertQuotationToInvoice:
       isAdmin || (can('quotations', 'view') && can('invoices', 'create')),
@@ -132,9 +151,13 @@ export function isCounsellorAccountActive(counsellor: Counsellor | undefined): b
   return true;
 }
 
-export function canAccessLead(lead: Lead, session: AuthSession): boolean {
+export function canAccessLead(
+  lead: Lead,
+  session: AuthSession,
+  rolePermissions?: RolePermissions
+): boolean {
   if (!session.authenticated) return false;
-  if (session.role === 'Admin') return true;
+  if (session.role === 'Admin' || rolePermissions?.canManageAllLeads) return true;
   return Boolean(session.counsellorId) && lead.assignedCounsellorId === session.counsellorId;
 }
 

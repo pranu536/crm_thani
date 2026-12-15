@@ -302,7 +302,8 @@ export function CustomerProfileDialog({
               <div className="space-y-2.5 text-sm">
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Mail className="h-4 w-4 text-slate-400" />
-                  <span className="text-slate-500 dark:text-slate-400">Email:</span> {customer.email}
+                  <span className="text-slate-500 dark:text-slate-400">Email:</span>{' '}
+                  {customer.email || '—'}
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Phone className="h-4 w-4 text-slate-400" />
@@ -323,12 +324,24 @@ export function CustomerProfileDialog({
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Globe className="h-4 w-4 text-slate-400" />
                   <span className="text-slate-500 dark:text-slate-400">Nationality:</span>{' '}
-                  {customer.nationality}
+                  {customer.nationality || '—'}
                 </p>
                 <p className="text-slate-700 dark:text-slate-200">
-                  <span className="text-slate-500 dark:text-slate-400">Current Country:</span>{' '}
-                  {customer.currentCountry}
+                  <span className="text-slate-500 dark:text-slate-400">Current City:</span>{' '}
+                  {customer.currentCity || '—'}
                 </p>
+                {sourceLead?.source === 'Referral' && sourceLead.referralName && (
+                  <p className="text-slate-700 dark:text-slate-200">
+                    <span className="text-slate-500 dark:text-slate-400">Referral Person:</span>{' '}
+                    {sourceLead.referralName}
+                  </p>
+                )}
+                {sourceLead?.source === 'Partner Agency' && sourceLead.partnerAgencyName && (
+                  <p className="text-slate-700 dark:text-slate-200">
+                    <span className="text-slate-500 dark:text-slate-400">Partner Agency:</span>{' '}
+                    {sourceLead.partnerAgencyName}
+                  </p>
+                )}
                 <p className="text-slate-700 dark:text-slate-200">
                   <span className="text-slate-500 dark:text-slate-400">Service &amp; Visa:</span>{' '}
                   {customer.serviceCategory ? `${customer.serviceCategory} · ` : ''}

@@ -3,6 +3,7 @@ import type { EmployeePermissionMap } from '@/types';
 import { createClient } from '@/lib/supabase/server';
 import {
   CRM_MODULE_REGISTRY,
+  LEAD_MANAGE_ALL_KEY,
   normalizeEmployeePermissions,
 } from '@/lib/permissions';
 
@@ -41,18 +42,31 @@ export async function upsertEmployeePermissionRows(
   fallbackToBaseline = false
 ): Promise<EmployeePermissionMap> {
   const normalized = normalizeEmployeePermissions(permissions, fallbackToBaseline);
-  const rows = CRM_MODULE_REGISTRY.map((mod) => {
-    const entry = normalized[mod.key];
-    return {
+  const manageAllEntry = normalized[LEAD_MANAGE_ALL_KEY];
+  const manageAllEnabled = Boolean(manageAllEntry?.view);
+  const rows = [
+    ...CRM_MODULE_REGISTRY.map((mod) => {
+      const entry = normalized[mod.key];
+      return {
+        counsellor_id: counsellorId,
+        module_key: mod.key,
+        can_view: Boolean(entry?.view),
+        can_create: Boolean(entry?.create),
+        can_edit: Boolean(entry?.edit),
+        can_delete: Boolean(entry?.delete),
+        updated_by: actorUserId,
+      };
+    }),
+    {
       counsellor_id: counsellorId,
-      module_key: mod.key,
-      can_view: Boolean(entry?.view),
-      can_create: Boolean(entry?.create),
-      can_edit: Boolean(entry?.edit),
-      can_delete: Boolean(entry?.delete),
+      module_key: LEAD_MANAGE_ALL_KEY,
+      can_view: manageAllEnabled,
+      can_create: manageAllEnabled,
+      can_edit: manageAllEnabled,
+      can_delete: false,
       updated_by: actorUserId,
-    };
-  });
+    },
+  ];
 
   const { error } = await supabase
     .from('employee_permissions')

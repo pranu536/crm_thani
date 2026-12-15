@@ -74,24 +74,26 @@ export interface DbEmployeePermissionRow {
 export interface DbLeadRow {
   id: string;
   full_name: string;
-  email: string;
+  email: string | null;
   phone: string;
-  country: string;
+  current_city: string | null;
   age?: number | null;
   experience_level?: string | null;
   highest_qualification?: string | null;
   interested_destination: string;
   interested_visa_type: string;
-  service_category: string;
+  service_category: string | null;
   service_subcategory?: string | null;
   service_details?: ServiceSpecificDetails | null;
-  source: string;
+  source: string | null;
+  referral_name?: string | null;
+  partner_agency_name?: string | null;
   assigned_counsellor_id: string | null;
   stage: string;
-  status: string;
-  notes: string;
+  status: string | null;
+  notes: string | null;
   negotiation_notes: string | null;
-  created_date: string;
+  created_date: string | null;
   last_contact_date: string | null;
   next_follow_up_at: string | null;
   lost_reason: string | null;
@@ -107,25 +109,25 @@ export interface DbClientRow {
   client_code: string;
   source_lead_id: string | null;
   full_name: string;
-  email: string;
+  email: string | null;
   phone: string;
   date_of_birth: string | null;
   age?: number | null;
   experience_level?: string | null;
   highest_qualification?: string | null;
-  nationality: string;
-  passport_number: string;
-  current_country: string;
+  nationality: string | null;
+  passport_number: string | null;
+  current_city: string | null;
   interested_destination: string;
   visa_category: string;
-  service_category: string;
+  service_category: string | null;
   service_subcategory?: string | null;
   service_details?: ServiceSpecificDetails | null;
-  journey_step: string;
+  journey_step: string | null;
   assigned_counsellor_id: string | null;
-  status: string;
+  status: string | null;
   joined_date: string;
-  notes: string;
+  notes: string | null;
 }
 
 export interface DbFollowUpRow {
@@ -313,9 +315,9 @@ export function mapLead(
   return {
     id: row.id,
     fullName: row.full_name,
-    email: row.email,
+    email: row.email ?? '',
     phone: row.phone,
-    country: row.country,
+    currentCity: row.current_city ?? '',
     age: row.age ?? undefined,
     experienceLevel: row.experience_level ?? undefined,
     highestQualification: row.highest_qualification ?? undefined,
@@ -324,13 +326,15 @@ export function mapLead(
     serviceCategory: normalizeServiceCategory(row.service_category),
     serviceSubcategory: row.service_subcategory ?? undefined,
     serviceDetails: row.service_details ?? undefined,
-    source: row.source as Lead['source'],
+    source: (row.source as Lead['source']) ?? undefined,
+    referralName: row.referral_name ?? undefined,
+    partnerAgencyName: row.partner_agency_name ?? undefined,
     assignedCounsellorId: row.assigned_counsellor_id ?? '',
     stage: row.stage as Lead['stage'],
-    status: row.status as Lead['status'],
+    status: (row.status as Lead['status']) ?? 'New',
     notes: row.notes ?? '',
     negotiationNotes: row.negotiation_notes ?? undefined,
-    createdDate: row.created_date,
+    createdDate: row.created_date ?? '',
     updatedAt: row.updated_at.slice(0, 10),
     lastContactDate: row.last_contact_date ?? undefined,
     nextFollowUpAt: row.next_follow_up_at ?? undefined,
@@ -352,7 +356,7 @@ export function mapClient(
     customerCode: row.client_code,
     sourceLeadId: row.source_lead_id ?? undefined,
     fullName: row.full_name,
-    email: row.email,
+    email: row.email ?? '',
     phone: row.phone,
     dateOfBirth: row.date_of_birth ?? '',
     age: row.age ?? undefined,
@@ -360,15 +364,15 @@ export function mapClient(
     highestQualification: row.highest_qualification ?? undefined,
     nationality: row.nationality ?? '',
     passportNumber: row.passport_number ?? '',
-    currentCountry: row.current_country ?? '',
+    currentCity: row.current_city ?? '',
     interestedDestination: row.interested_destination,
     visaCategory: row.visa_category,
     serviceCategory: normalizeServiceCategory(row.service_category),
     serviceSubcategory: row.service_subcategory ?? undefined,
     serviceDetails: row.service_details ?? undefined,
-    journeyStep: row.journey_step,
+    journeyStep: row.journey_step ?? undefined,
     assignedCounsellorId: row.assigned_counsellor_id ?? '',
-    status: row.status as Customer['status'],
+    status: (row.status as Customer['status']) ?? 'Active',
     joinedDate: row.joined_date,
     notes: row.notes ?? '',
     assignmentHistory: historyByClientId.get(row.id) ?? [],

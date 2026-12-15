@@ -22,10 +22,12 @@ export type LeadStatus =
 export type LeadSource =
   | 'Website'
   | 'Referral'
-  | 'Social Media'
-  | 'Walk-in'
   | 'Partner Agency'
-  | 'Webinar';
+  | 'Instagram'
+  | 'Facebook'
+  | 'YouTube'
+  | 'Google'
+  | 'Walk-in';
 
 export type CustomerStatus = 'Active' | 'On Hold' | 'Completed' | 'Inactive';
 
@@ -145,7 +147,7 @@ export interface Lead {
   fullName: string;
   email: string;
   phone: string;
-  country: string;
+  currentCity: string;
   age?: number;
   experienceLevel?: string;
   highestQualification?: string;
@@ -154,7 +156,9 @@ export interface Lead {
   serviceCategory?: ImmigrationServiceCategory;
   serviceSubcategory?: string;
   serviceDetails?: ServiceSpecificDetails;
-  source: LeadSource;
+  source?: LeadSource;
+  referralName?: string;
+  partnerAgencyName?: string;
   assignedCounsellorId: string;
   stage: LeadStage;
   status: LeadStatus;
@@ -185,7 +189,7 @@ export interface Customer {
   highestQualification?: string;
   nationality: string;
   passportNumber: string;
-  currentCountry: string;
+  currentCity: string;
   interestedDestination: string;
   visaCategory: string;
   serviceCategory?: ImmigrationServiceCategory;

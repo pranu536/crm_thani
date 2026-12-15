@@ -18,7 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { Customer } from '@/types';
-import { CUSTOMER_STATUSES, DESTINATION_COUNTRIES } from '@/lib/constants';
+import { CUSTOMER_STATUSES } from '@/lib/constants';
 import { getInitials } from '@/lib/utils';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
@@ -48,6 +48,7 @@ import { Pagination } from '@/components/shared/pagination';
 import { NoticeBanner } from '@/components/shared/notice-banner';
 import { CustomerFormDialog } from '@/components/customers/customer-form-dialog';
 import { CustomerProfileDialog } from '@/components/customers/customer-profile-dialog';
+import { CountrySelect } from '@/components/shared/country-select';
 
 type SortField = 'customerCode' | 'fullName' | 'interestedDestination' | 'status';
 type SortOrder = 'asc' | 'desc';
@@ -88,8 +89,9 @@ export function CustomersView() {
         return (
           c.customerCode.toLowerCase().includes(q) ||
           c.fullName.toLowerCase().includes(q) ||
-          c.email.toLowerCase().includes(q) ||
-          c.nationality.toLowerCase().includes(q) ||
+          (c.email ?? '').toLowerCase().includes(q) ||
+          (c.nationality ?? '').toLowerCase().includes(q) ||
+          (c.currentCity ?? '').toLowerCase().includes(q) ||
           c.interestedDestination.toLowerCase().includes(q) ||
           c.visaCategory.toLowerCase().includes(q)
         );
@@ -261,25 +263,16 @@ export function CustomersView() {
                 </SelectContent>
               </Select>
 
-              <Select
+              <CountrySelect
                 value={destinationFilter}
-                onValueChange={(v) => {
+                onChange={(v) => {
                   setDestinationFilter(v);
                   setPage(1);
                 }}
-              >
-                <SelectTrigger className="w-[160px]">
-                  <SelectValue placeholder="Destination" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="ALL">All Destinations</SelectItem>
-                  {DESTINATION_COUNTRIES.map((d) => (
-                    <SelectItem key={d} value={d}>
-                      {d}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                allOption={{ value: 'ALL', label: 'All Destinations' }}
+                ariaLabel="Filter by destination country"
+                className="w-[190px]"
+              />
 
               {permissions.canReassignRecords && (
                 <Select
@@ -380,10 +373,12 @@ export function CustomersView() {
                           </div>
 
                           <div className="space-y-1 text-xs text-slate-600 dark:text-slate-400">
-                            <p className="flex items-center gap-2 truncate">
-                              <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                              <span className="truncate">{customer.email}</span>
-                            </p>
+                            {customer.email && (
+                              <p className="flex items-center gap-2 truncate">
+                                <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                <span className="truncate">{customer.email}</span>
+                              </p>
+                            )}
                             <p className="flex items-center gap-2 truncate">
                               <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                               <span className="truncate">{customer.phone}</span>
@@ -528,7 +523,9 @@ export function CustomersView() {
                               {customer.fullName}
                             </button>
                             <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {customer.nationality} · {customer.email}
+                              {[customer.currentCity || customer.nationality, customer.email]
+                                .filter(Boolean)
+                                .join(' · ') || '—'}
                             </p>
                           </div>
                         </TableCell>

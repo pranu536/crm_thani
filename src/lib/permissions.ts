@@ -112,6 +112,9 @@ export const CRM_MODULE_REGISTRY: readonly CrmModuleDefinition[] = [
   },
 ];
 
+export const LEAD_MANAGE_ALL_KEY = 'leads_manage_all' as const;
+export const LEAD_MANAGE_ALL_LABEL = 'Manage All Leads & Assign Employees';
+
 export const EMPTY_ACTIONS: ModuleActionPermissions = {
   view: false,
   create: false,
@@ -126,6 +129,7 @@ export const EMPTY_ACTIONS: ModuleActionPermissions = {
 export const DEFAULT_EMPLOYEE_PERMISSIONS: EmployeePermissionMap = {
   dashboard: { view: true, create: false, edit: false, delete: false },
   leads: { view: true, create: true, edit: true, delete: false },
+  [LEAD_MANAGE_ALL_KEY]: { ...EMPTY_ACTIONS },
   clients: { view: true, create: true, edit: true, delete: false },
   employees: { ...EMPTY_ACTIONS },
   appointments: { view: true, create: true, edit: true, delete: false },
@@ -162,6 +166,7 @@ export function buildClearedEmployeePermissions(): EmployeePermissionMap {
   for (const mod of CRM_MODULE_REGISTRY) {
     map[mod.key] = { ...EMPTY_ACTIONS };
   }
+  map[LEAD_MANAGE_ALL_KEY] = { ...EMPTY_ACTIONS };
   return map;
 }
 
@@ -182,6 +187,10 @@ export function buildAllPermittedEmployeePermissions(
       delete: mod.allowedActions.includes('delete'),
     };
   }
+  map[LEAD_MANAGE_ALL_KEY] =
+    globalMap.leads !== false
+      ? { view: true, create: true, edit: true, delete: false }
+      : { ...EMPTY_ACTIONS };
   return map;
 }
 
@@ -211,7 +220,27 @@ export function normalizeEmployeePermissions(
     };
   }
 
+  const manageAllLeads = Boolean(source[LEAD_MANAGE_ALL_KEY]?.view);
+  result[LEAD_MANAGE_ALL_KEY] = manageAllLeads
+    ? { view: true, create: true, edit: true, delete: false }
+    : { ...EMPTY_ACTIONS };
+
+  if (manageAllLeads) {
+    result.leads = {
+      view: true,
+      create: true,
+      edit: true,
+      delete: Boolean(result.leads?.delete),
+    };
+  }
+
   return result;
+}
+
+export function hasLeadManageAllPermission(
+  perms?: Partial<EmployeePermissionMap> | null
+): boolean {
+  return Boolean(perms?.[LEAD_MANAGE_ALL_KEY]?.view);
 }
 
 export function findModuleForPath(pathname: string): CrmModuleDefinition | undefined {

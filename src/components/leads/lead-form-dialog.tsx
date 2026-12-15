@@ -15,7 +15,6 @@ import type {
 } from '@/types';
 import {
   ALLOWED_STAGE_TRANSITIONS,
-  DESTINATION_COUNTRIES,
   EXPERIENCE_LEVELS,
   IMMIGRATION_SERVICES,
   LEAD_SOURCES,
@@ -45,26 +44,36 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 
 const leadSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name is required'),
-  email: z.string().trim().email('Enter a valid email address'),
+  email: z
+    .string()
+    .trim()
+    .refine(
+      (val) => !val || z.string().email().safeParse(val).success,
+      'Enter a valid email address'
+    )
+    .optional(),
   phone: z.string().trim().min(6, 'Phone number is required'),
-  country: z.string().trim().min(2, 'Current country is required'),
+  currentCity: z.string().trim().optional(),
   age: z.string().optional(),
   experienceLevel: z.string().optional(),
   highestQualification: z.string().optional(),
   interestedDestination: z.string().trim().min(2, 'Destination is required'),
-  interestedVisaType: z.string().trim().min(2, 'Visa type is required'),
+  interestedVisaType: z.string().trim().min(2, 'Visa category is required'),
   serviceCategory: z.string().optional(),
   serviceSubcategory: z.string().optional(),
   serviceDetails: z.record(z.string(), z.string().optional()).optional(),
-  source: z.enum(LEAD_SOURCES as [LeadSource, ...LeadSource[]]),
+  source: z.string().optional(),
+  referralName: z.string().trim().optional(),
+  partnerAgencyName: z.string().trim().optional(),
   assignedCounsellorId: z.string().optional(),
-  stage: z.enum(['New', 'Negotiation', 'Follow-up', 'Won', 'Lost']),
-  status: z.enum(LEAD_STATUSES as [LeadStatus, ...LeadStatus[]]),
-  createdDate: z.string().min(1, 'Created date is required'),
+  stage: z.enum(['New', 'Negotiation', 'Follow-up', 'Won', 'Lost']).optional(),
+  status: z.enum(LEAD_STATUSES as [LeadStatus, ...LeadStatus[]]).optional(),
+  createdDate: z.string().optional(),
   lastContactDate: z.string().optional(),
   negotiationNotes: z.string().optional(),
   notes: z.string().optional(),
@@ -119,7 +128,7 @@ export function LeadFormDialog({
       fullName: '',
       email: '',
       phone: '',
-      country: '',
+      currentCity: '',
       age: '',
       experienceLevel: '',
       highestQualification: '',
@@ -129,6 +138,8 @@ export function LeadFormDialog({
       serviceSubcategory: '',
       serviceDetails: {},
       source: 'Website',
+      referralName: '',
+      partnerAgencyName: '',
       assignedCounsellorId: 'UNASSIGNED',
       stage: 'New',
       status: 'New',
@@ -139,6 +150,7 @@ export function LeadFormDialog({
     },
   });
 
+  const watchedSource = useWatch({ control, name: 'source' });
   const watchedServiceCategory = useWatch({ control, name: 'serviceCategory' });
   const watchedSubcategory = useWatch({ control, name: 'serviceSubcategory' });
   const watchedServiceDetails = useWatch({ control, name: 'serviceDetails' });
@@ -148,9 +160,9 @@ export function LeadFormDialog({
     if (lead) {
       reset({
         fullName: lead.fullName,
-        email: lead.email,
+        email: lead.email ?? '',
         phone: lead.phone,
-        country: lead.country,
+        currentCity: lead.currentCity ?? '',
         age: lead.age !== undefined ? String(lead.age) : '',
         experienceLevel: lead.experienceLevel ?? '',
         highestQualification: lead.highestQualification ?? '',
@@ -159,21 +171,23 @@ export function LeadFormDialog({
         serviceCategory: lead.serviceCategory ?? settings.application.defaultServiceCategory,
         serviceSubcategory: lead.serviceSubcategory ?? '',
         serviceDetails: (lead.serviceDetails ?? {}) as Record<string, string | undefined>,
-        source: lead.source,
+        source: lead.source ?? '',
+        referralName: lead.referralName ?? '',
+        partnerAgencyName: lead.partnerAgencyName ?? '',
         assignedCounsellorId: lead.assignedCounsellorId || 'UNASSIGNED',
         stage: lead.stage,
         status: lead.status,
-        createdDate: lead.createdDate,
+        createdDate: lead.createdDate ?? '',
         lastContactDate: lead.lastContactDate ?? '',
         negotiationNotes: lead.negotiationNotes ?? '',
-        notes: lead.notes,
+        notes: lead.notes ?? '',
       });
     } else {
       reset({
         fullName: '',
         email: '',
         phone: '',
-        country: '',
+        currentCity: '',
         age: '',
         experienceLevel: '',
         highestQualification: '',
@@ -183,8 +197,10 @@ export function LeadFormDialog({
         serviceSubcategory: '',
         serviceDetails: {},
         source: 'Website',
+        referralName: '',
+        partnerAgencyName: '',
         assignedCounsellorId:
-          permissions.isCounsellor && currentCounsellor
+          !permissions.canAssignLeads && currentCounsellor
             ? currentCounsellor.id
             : 'UNASSIGNED',
         stage: 'New',
@@ -200,8 +216,14 @@ export function LeadFormDialog({
 
   const onSubmit = async (values: LeadFormValues) => {
     const parsedAge = values.age?.trim() ? Number(values.age.trim()) : undefined;
+    const normalizedSource = (values.source?.trim() || undefined) as LeadSource | undefined;
     const payload = {
-      ...values,
+      fullName: values.fullName.trim(),
+      email: values.email?.trim() ?? '',
+      phone: values.phone.trim(),
+      currentCity: values.currentCity?.trim() ?? '',
+      interestedDestination: values.interestedDestination.trim(),
+      interestedVisaType: values.interestedVisaType.trim(),
       age:
         parsedAge !== undefined && !Number.isNaN(parsedAge) && parsedAge >= 16 && parsedAge <= 100
           ? Math.round(parsedAge)
@@ -211,10 +233,20 @@ export function LeadFormDialog({
       serviceCategory: values.serviceCategory as ImmigrationServiceCategory | undefined,
       serviceSubcategory: values.serviceSubcategory?.trim() || undefined,
       serviceDetails: (values.serviceDetails ?? {}) as ServiceSpecificDetails,
+      source: normalizedSource,
+      referralName:
+        normalizedSource === 'Referral' ? values.referralName?.trim() || undefined : undefined,
+      partnerAgencyName:
+        normalizedSource === 'Partner Agency'
+          ? values.partnerAgencyName?.trim() || undefined
+          : undefined,
       assignedCounsellorId:
         values.assignedCounsellorId === 'UNASSIGNED'
           ? ''
           : values.assignedCounsellorId ?? '',
+      stage: values.stage ?? lead?.stage ?? 'New',
+      status: values.status ?? lead?.status ?? 'New',
+      createdDate: values.createdDate?.trim() ?? '',
       lastContactDate: values.lastContactDate?.trim() || undefined,
       negotiationNotes: values.negotiationNotes?.trim() || undefined,
       notes: values.notes?.trim() ?? '',
@@ -234,7 +266,7 @@ export function LeadFormDialog({
     }
   };
 
-  // New leads always start in New Leads; editing only allows valid forward non-terminal steps
+  // New leads start in New Leads; editing allows moving across active non-terminal stages
   const allowedFormStages: LeadStage[] = lead
     ? [
         lead.stage,
@@ -263,7 +295,7 @@ export function LeadFormDialog({
               <Input id="lead-name" placeholder="Full name" {...register('fullName')} />
             </FormField>
 
-            <FormField label="Email" htmlFor="lead-email" required error={errors.email?.message}>
+            <FormField label="Email" htmlFor="lead-email" error={errors.email?.message}>
               <Input
                 id="lead-email"
                 type="email"
@@ -276,8 +308,8 @@ export function LeadFormDialog({
               <Input id="lead-phone" placeholder="Phone number" {...register('phone')} />
             </FormField>
 
-            <FormField label="Current Country" htmlFor="lead-country" required error={errors.country?.message}>
-              <Input id="lead-country" placeholder="Current country" {...register('country')} />
+            <FormField label="Current City" htmlFor="lead-current-city" error={errors.currentCity?.message}>
+              <Input id="lead-current-city" placeholder="Current city" {...register('currentCity')} />
             </FormField>
 
             <FormField
@@ -289,18 +321,13 @@ export function LeadFormDialog({
                 control={control}
                 name="interestedDestination"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select destination" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DESTINATION_COUNTRIES.map((country) => (
-                        <SelectItem key={country} value={country}>
-                          {country}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <CountrySelect
+                    value={field.value}
+                    onChange={field.onChange}
+                    placeholder="Select destination country"
+                    ariaLabel="Interested Destination"
+                    extraOptions={settings.application.defaultVisaDestinations}
+                  />
                 )}
               />
             </FormField>
@@ -418,16 +445,25 @@ export function LeadFormDialog({
               />
             </FormField>
 
-            <FormField label="Lead Source" required error={errors.source?.message}>
+            <FormField label="Lead Source" error={errors.source?.message}>
               <Controller
                 control={control}
                 name="source"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger>
+                  <Select
+                    value={field.value || '__NONE__'}
+                    onValueChange={(v) => {
+                      const next = v === '__NONE__' ? '' : v;
+                      field.onChange(next);
+                      if (next !== 'Referral') setValue('referralName', '');
+                      if (next !== 'Partner Agency') setValue('partnerAgencyName', '');
+                    }}
+                  >
+                    <SelectTrigger aria-label="Lead Source">
                       <SelectValue placeholder="Select source" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
                       {LEAD_SOURCES.map((source) => (
                         <SelectItem key={source} value={source}>
                           {source}
@@ -439,11 +475,39 @@ export function LeadFormDialog({
               />
             </FormField>
 
+            {watchedSource === 'Referral' && (
+              <FormField
+                label="Referral Person Name"
+                htmlFor="lead-referral-name"
+                error={errors.referralName?.message}
+              >
+                <Input
+                  id="lead-referral-name"
+                  placeholder="Enter referral person's name"
+                  {...register('referralName')}
+                />
+              </FormField>
+            )}
+
+            {watchedSource === 'Partner Agency' && (
+              <FormField
+                label="Partner Agency Name"
+                htmlFor="lead-partner-agency-name"
+                error={errors.partnerAgencyName?.message}
+              >
+                <Input
+                  id="lead-partner-agency-name"
+                  placeholder="Enter partner agency name"
+                  {...register('partnerAgencyName')}
+                />
+              </FormField>
+            )}
+
             <FormField
               label="Assigned Employee"
               error={errors.assignedCounsellorId?.message}
             >
-              {permissions.canReassignRecords ? (
+              {permissions.canAssignLeads ? (
                 <>
                   <Controller
                     control={control}
@@ -468,14 +532,19 @@ export function LeadFormDialog({
                   {activeCounsellors.length === 0 && (
                     <p className="text-[11px] text-amber-700 dark:text-amber-400">
                       No active employees available.{' '}
-                      <Link
-                        href="/employees"
-                        onClick={() => onOpenChange(false)}
-                        className="font-medium underline hover:text-amber-900 dark:hover:text-amber-200"
-                      >
-                        Add an employee
-                      </Link>{' '}
-                      or leave unassigned.
+                      {permissions.canManageCounsellors && (
+                        <>
+                          <Link
+                            href="/employees"
+                            onClick={() => onOpenChange(false)}
+                            className="font-medium underline hover:text-amber-900 dark:hover:text-amber-200"
+                          >
+                            Add an employee
+                          </Link>{' '}
+                          or{' '}
+                        </>
+                      )}
+                      leave unassigned.
                     </p>
                   )}
                 </>
@@ -486,13 +555,13 @@ export function LeadFormDialog({
               )}
             </FormField>
 
-            <FormField label="Pipeline Stage" required error={errors.stage?.message}>
+            <FormField label="Pipeline Stage" error={errors.stage?.message}>
               <Controller
                 control={control}
                 name="stage"
                 render={({ field }) => (
                   <Select
-                    value={field.value}
+                    value={field.value ?? 'New'}
                     onValueChange={field.onChange}
                     disabled={!isEditing || editableStages.length <= 1}
                   >
@@ -511,12 +580,12 @@ export function LeadFormDialog({
               />
             </FormField>
 
-            <FormField label="Lead Status" required error={errors.status?.message}>
+            <FormField label="Lead Status" error={errors.status?.message}>
               <Controller
                 control={control}
                 name="status"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value ?? 'New'} onValueChange={field.onChange}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select status" />
                     </SelectTrigger>
@@ -535,7 +604,6 @@ export function LeadFormDialog({
             <FormField
               label="Created Date"
               htmlFor="lead-date"
-              required
               error={errors.createdDate?.message}
             >
               <Input id="lead-date" type="date" {...register('createdDate')} />

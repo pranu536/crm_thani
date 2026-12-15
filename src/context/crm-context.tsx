@@ -621,30 +621,33 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   ): Promise<Lead> => {
     setDbError(null);
     const stage: LeadStage = input.stage ?? 'New';
-    const assignedCounsellorId = permissions.isCounsellor
-      ? session.counsellorId || null
-      : input.assignedCounsellorId || null;
+    const assignedCounsellorId = permissions.canAssignLeads
+      ? input.assignedCounsellorId || null
+      : session.counsellorId || null;
 
     const { data, error } = await supabase
       .from('leads')
       .insert({
         full_name: input.fullName,
-        email: input.email,
+        email: input.email?.trim() || null,
         phone: input.phone,
-        country: input.country,
+        current_city: input.currentCity?.trim() || null,
         age: input.age ?? null,
         experience_level: input.experienceLevel || null,
         highest_qualification: input.highestQualification || null,
         interested_destination: input.interestedDestination,
         interested_visa_type: input.interestedVisaType,
-        service_category: input.serviceCategory ?? settings.application.defaultServiceCategory,
+        service_category: input.serviceCategory || null,
         service_subcategory: input.serviceSubcategory || null,
         service_details: input.serviceDetails ?? {},
-        source: input.source,
+        source: input.source || null,
+        referral_name: input.source === 'Referral' ? input.referralName?.trim() || null : null,
+        partner_agency_name:
+          input.source === 'Partner Agency' ? input.partnerAgencyName?.trim() || null : null,
         assigned_counsellor_id: assignedCounsellorId,
         stage,
         status: input.status ?? defaultStatusForStage(stage),
-        notes: input.notes ?? '',
+        notes: input.notes?.trim() || null,
         negotiation_notes: input.negotiationNotes ?? null,
         created_date: input.createdDate || todayISO(),
         last_contact_date: input.lastContactDate || null,
@@ -675,6 +678,22 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setDbError(null);
     const target = leads.find((l) => l.id === id);
     if (!target) return;
+    if (!permissions.canEdit('leads')) {
+      throw new Error('Permission denied: you do not have permission to edit leads.');
+    }
+
+    const requestedStage =
+      input.stage && input.stage !== target.stage ? input.stage : undefined;
+    if (requestedStage) {
+      if (requestedStage === 'Won' || requestedStage === 'Lost') {
+        throw new Error('Use Confirm Lead or Reject Lead actions for terminal stages.');
+      }
+      if (!ALLOWED_STAGE_TRANSITIONS[target.stage].includes(requestedStage)) {
+        throw new Error(
+          `Invalid stage transition from ${formatLeadStageLabel(target.stage)} to ${formatLeadStageLabel(requestedStage)}.`
+        );
+      }
+    }
 
     const nextStage = input.stage ?? target.stage;
     const nextStatus =
@@ -685,9 +704,11 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
     const payload: Record<string, unknown> = {
       ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
-      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
       ...(input.phone !== undefined ? { phone: input.phone } : {}),
-      ...(input.country !== undefined ? { country: input.country } : {}),
+      ...(input.currentCity !== undefined
+        ? { current_city: input.currentCity?.trim() || null }
+        : {}),
       ...(input.age !== undefined ? { age: input.age ?? null } : {}),
       ...(input.experienceLevel !== undefined
         ? { experience_level: input.experienceLevel || null }
@@ -702,7 +723,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         ? { interested_visa_type: input.interestedVisaType }
         : {}),
       ...(input.serviceCategory !== undefined
-        ? { service_category: input.serviceCategory }
+        ? { service_category: input.serviceCategory || null }
         : {}),
       ...(input.serviceSubcategory !== undefined
         ? { service_subcategory: input.serviceSubcategory || null }
@@ -710,12 +731,20 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.serviceDetails !== undefined
         ? { service_details: input.serviceDetails ?? {} }
         : {}),
-      ...(input.source !== undefined ? { source: input.source } : {}),
-      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...('source' in input ? { source: input.source || null } : {}),
+      ...('referralName' in input
+        ? { referral_name: input.referralName?.trim() || null }
+        : {}),
+      ...('partnerAgencyName' in input
+        ? { partner_agency_name: input.partnerAgencyName?.trim() || null }
+        : {}),
+      ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
       ...(input.negotiationNotes !== undefined
         ? { negotiation_notes: input.negotiationNotes || null }
         : {}),
-      ...(input.createdDate !== undefined ? { created_date: input.createdDate } : {}),
+      ...(input.createdDate !== undefined
+        ? { created_date: input.createdDate || null }
+        : {}),
       ...(input.lastContactDate !== undefined
         ? { last_contact_date: input.lastContactDate || null }
         : {}),
@@ -723,7 +752,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       status: nextStatus,
     };
 
-    if (permissions.canReassignRecords && input.assignedCounsellorId !== undefined) {
+    if (permissions.canAssignLeads && input.assignedCounsellorId !== undefined) {
       payload.assigned_counsellor_id = input.assignedCounsellorId || null;
     }
 
@@ -734,7 +763,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     }
 
     const isReassigned =
-      permissions.canReassignRecords &&
+      permissions.canAssignLeads &&
       input.assignedCounsellorId !== undefined &&
       input.assignedCounsellorId !== target.assignedCounsellorId;
 
@@ -753,20 +782,29 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
   const moveLeadStage = async (id: string, stage: LeadStage): Promise<void> => {
     setDbError(null);
+    if (!permissions.canEdit('leads')) {
+      throw new Error('Permission denied: you do not have permission to edit lead stages.');
+    }
     const target = leads.find((l) => l.id === id);
     if (!target || target.stage === stage) return;
     if (!ALLOWED_STAGE_TRANSITIONS[target.stage].includes(stage)) return;
     if (stage === 'Won' || stage === 'Lost') return;
 
+    const nextStatus = defaultStatusForStage(stage);
+    setLeads((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, stage, status: nextStatus } : l))
+    );
+
     const { error } = await supabase
       .from('leads')
       .update({
         stage,
-        status: defaultStatusForStage(stage),
+        status: nextStatus,
       })
       .eq('id', id);
 
     if (error) {
+      setLeads((prev) => prev.map((l) => (l.id === id ? target : l)));
       setDbError(error.message);
       throw new Error(error.message);
     }
@@ -869,11 +907,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
   ): Promise<Customer> => {
     setDbError(null);
-    const year = todayISO().slice(0, 4);
-    const nextSeq = String(customers.length + 1).padStart(3, '0');
-    const code =
-      input.customerCode?.trim() ||
-      `CLT-${year}-${nextSeq}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const code = input.customerCode?.trim() || '';
     const defaultStep =
       settings.immigrationJourney.find((s) => s.enabled)?.title ??
       'Counselling and Consultation';
@@ -887,25 +921,25 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         client_code: code,
         source_lead_id: input.sourceLeadId ?? null,
         full_name: input.fullName,
-        email: input.email,
+        email: input.email?.trim() || null,
         phone: input.phone,
         date_of_birth: input.dateOfBirth || null,
         age: input.age ?? null,
         experience_level: input.experienceLevel || null,
         highest_qualification: input.highestQualification || null,
-        nationality: input.nationality,
-        passport_number: input.passportNumber,
-        current_country: input.currentCountry,
+        nationality: input.nationality?.trim() || null,
+        passport_number: input.passportNumber?.trim() || null,
+        current_city: input.currentCity?.trim() || null,
         interested_destination: input.interestedDestination,
         visa_category: input.visaCategory,
-        service_category: input.serviceCategory ?? settings.application.defaultServiceCategory,
+        service_category: input.serviceCategory || null,
         service_subcategory: input.serviceSubcategory || null,
         service_details: input.serviceDetails ?? {},
-        journey_step: input.journeyStep ?? defaultStep,
+        journey_step: input.journeyStep || defaultStep,
         assigned_counsellor_id: assignedCounsellorId,
-        status: input.status,
+        status: input.status || 'Active',
         joined_date: todayISO(),
-        notes: input.notes ?? '',
+        notes: input.notes?.trim() || null,
         created_by: session.userId || null,
       })
       .select()
@@ -937,7 +971,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const payload: Record<string, unknown> = {
       ...(input.customerCode !== undefined ? { client_code: input.customerCode } : {}),
       ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
-      ...(input.email !== undefined ? { email: input.email } : {}),
+      ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
       ...(input.phone !== undefined ? { phone: input.phone } : {}),
       ...(input.dateOfBirth !== undefined
         ? { date_of_birth: input.dateOfBirth || null }
@@ -949,19 +983,21 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.highestQualification !== undefined
         ? { highest_qualification: input.highestQualification || null }
         : {}),
-      ...(input.nationality !== undefined ? { nationality: input.nationality } : {}),
-      ...(input.passportNumber !== undefined
-        ? { passport_number: input.passportNumber }
+      ...(input.nationality !== undefined
+        ? { nationality: input.nationality?.trim() || null }
         : {}),
-      ...(input.currentCountry !== undefined
-        ? { current_country: input.currentCountry }
+      ...(input.passportNumber !== undefined
+        ? { passport_number: input.passportNumber?.trim() || null }
+        : {}),
+      ...(input.currentCity !== undefined
+        ? { current_city: input.currentCity?.trim() || null }
         : {}),
       ...(input.interestedDestination !== undefined
         ? { interested_destination: input.interestedDestination }
         : {}),
       ...(input.visaCategory !== undefined ? { visa_category: input.visaCategory } : {}),
       ...(input.serviceCategory !== undefined
-        ? { service_category: input.serviceCategory }
+        ? { service_category: input.serviceCategory || null }
         : {}),
       ...(input.serviceSubcategory !== undefined
         ? { service_subcategory: input.serviceSubcategory || null }
@@ -969,9 +1005,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.serviceDetails !== undefined
         ? { service_details: input.serviceDetails ?? {} }
         : {}),
-      ...(input.journeyStep !== undefined ? { journey_step: input.journeyStep } : {}),
-      ...(input.status !== undefined ? { status: input.status } : {}),
-      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+      ...(input.journeyStep !== undefined ? { journey_step: input.journeyStep || null } : {}),
+      ...(input.status !== undefined ? { status: input.status || null } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes?.trim() || null } : {}),
     };
 
     if (permissions.canReassignRecords && input.assignedCounsellorId !== undefined) {
@@ -1078,7 +1114,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     leadId: string,
     counsellorId: string
   ): Promise<void> => {
-    if (!permissions.canReassignRecords) return;
+    if (!permissions.canAssignLeads) return;
     await updateLead(leadId, { assignedCounsellorId: counsellorId });
   };
 
@@ -1602,10 +1638,13 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
   const addFollowUp = async (input: Omit<FollowUp, 'id'>): Promise<FollowUp> => {
     setDbError(null);
-    const counsellorId = permissions.isCounsellor
-      ? session.counsellorId || null
-      : input.assignedCounsellorId || null;
     const isLead = input.subjectType === 'Lead';
+    const canAssignFollowUp = isLead
+      ? permissions.canAssignLeads
+      : permissions.canReassignRecords;
+    const counsellorId = canAssignFollowUp
+      ? input.assignedCounsellorId || null
+      : session.counsellorId || null;
     const leadId = isLead ? input.leadId ?? input.subjectId : null;
     const clientId = !isLead ? input.subjectId : null;
 
@@ -1651,6 +1690,10 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const updateFollowUp = async (id: string, input: Partial<FollowUp>): Promise<void> => {
     setDbError(null);
     const existing = followUps.find((f) => f.id === id);
+    const canAssignFollowUp =
+      existing?.subjectType === 'Lead'
+        ? permissions.canAssignLeads
+        : permissions.canReassignRecords;
     const payload: Record<string, unknown> = {
       ...(input.followUpDate !== undefined ? { follow_up_date: input.followUpDate } : {}),
       ...(input.followUpTime !== undefined
@@ -1659,7 +1702,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.type !== undefined ? { type: input.type } : {}),
       ...(input.notes !== undefined ? { notes: input.notes } : {}),
       ...(input.status !== undefined ? { status: input.status } : {}),
-      ...(permissions.canReassignRecords && input.assignedCounsellorId !== undefined
+      ...(canAssignFollowUp && input.assignedCounsellorId !== undefined
         ? { assigned_counsellor_id: input.assignedCounsellorId || null }
         : {}),
     };
@@ -1899,13 +1942,15 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
           .from('leads')
           .insert({
             full_name: l.fullName,
-            email: l.email,
+            email: l.email || null,
             phone: l.phone,
-            country: l.country,
+            current_city: l.currentCity || null,
             interested_destination: l.interestedDestination,
             interested_visa_type: l.interestedVisaType,
             service_category: l.serviceCategory ?? 'Study Abroad',
-            source: l.source,
+            source: l.source || null,
+            referral_name: l.referralName || null,
+            partner_agency_name: l.partnerAgencyName || null,
             assigned_counsellor_id: l.assignedCounsellorId
               ? counsellorMap.get(l.assignedCounsellorId) ?? null
               : null,
@@ -1935,12 +1980,12 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
             client_code: cust.customerCode,
             source_lead_id: mappedLeadId,
             full_name: cust.fullName,
-            email: cust.email,
+            email: cust.email || null,
             phone: cust.phone,
             date_of_birth: cust.dateOfBirth || null,
-            nationality: cust.nationality,
-            passport_number: cust.passportNumber,
-            current_country: cust.currentCountry,
+            nationality: cust.nationality || null,
+            passport_number: cust.passportNumber || null,
+            current_city: cust.currentCity || null,
             interested_destination: cust.interestedDestination,
             visa_category: cust.visaCategory,
             service_category: cust.serviceCategory ?? 'Study Abroad',

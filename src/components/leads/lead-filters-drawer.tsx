@@ -5,7 +5,6 @@ import { SlidersHorizontal, X } from 'lucide-react';
 import type { Counsellor } from '@/types';
 import { useCRM } from '@/context/crm-context';
 import {
-  DESTINATION_COUNTRIES,
   LEAD_SOURCES,
   LEAD_STAGES,
   VISA_TYPES,
@@ -13,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { CountrySelect } from '@/components/shared/country-select';
 
 export interface LeadFilterValues {
   stage: string;
@@ -117,19 +117,13 @@ export function LeadFiltersDrawer({
 
           <div className="space-y-1.5">
             <Label htmlFor="filter-destination">Destination Country</Label>
-            <select
+            <CountrySelect
               id="filter-destination"
               value={filters.destination}
-              onChange={(e) => update({ destination: e.target.value })}
-              className={selectClasses}
-            >
-              <option value="ALL">All Destinations</option>
-              {DESTINATION_COUNTRIES.map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
+              onChange={(val) => update({ destination: val })}
+              allOption={{ value: 'ALL', label: 'All Destinations' }}
+              ariaLabel="Destination Country"
+            />
           </div>
 
           <div className="space-y-1.5">
@@ -149,7 +143,7 @@ export function LeadFiltersDrawer({
             </select>
           </div>
 
-          {permissions.canReassignRecords && (
+          {permissions.canAssignLeads && (
             <div className="space-y-1.5">
               <Label htmlFor="filter-counsellor">Assigned Employee</Label>
               <select

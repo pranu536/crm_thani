@@ -1010,7 +1010,7 @@ export function SettingsView() {
                         Individual Employee Permissions
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
-                        Select an Employee to configure module and action access. Record ownership rules still apply for assigned Leads and Clients.
+                        Select an Employee to configure module and action access. Regular employees see only their assigned Leads and Clients unless &ldquo;Manage All Leads &amp; Assign Employees&rdquo; is enabled.
                       </p>
                     </div>
                     {counsellors.length > 0 && (
@@ -1161,6 +1161,16 @@ export function SettingsView() {
                         </div>
                       );
                     })}
+                    {permissions.canManageAllLeads && (
+                      <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs dark:border-blue-800/70 dark:bg-blue-950/40 sm:col-span-2">
+                        <span className="font-semibold text-blue-800 dark:text-blue-300">
+                          Manage All Leads &amp; Assign Employees
+                        </span>
+                        <span className="font-medium text-blue-700 dark:text-blue-300">
+                          All Leads, Follow-ups, Stages &amp; Employee Assignment
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </CardContent>

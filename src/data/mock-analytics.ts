@@ -21,7 +21,7 @@ export const defaultSettings: AppSettings = {
     demoBannerVisible: false,
   },
   company: {
-    companyName: APP_BRAND.legalName,
+    companyName: APP_BRAND.name,
     registrationNumber: '',
     supportEmail: APP_BRAND.email,
     phone: APP_BRAND.phone,

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { FollowUp, Lead, LeadStage } from '@/types';
 import { ALLOWED_STAGE_TRANSITIONS, LEAD_STAGES } from '@/lib/constants';
+import { canAccessLead } from '@/lib/rbac';
 import { Button } from '@/components/ui/button';
 import { LeadKanbanCard } from '@/components/leads/lead-kanban-card';
 import { useCRM } from '@/context/crm-context';
@@ -23,6 +24,8 @@ interface LeadKanbanBoardProps {
   onBlockedMove: (message: string) => void;
 }
 
+const MIME_LEAD_ID = 'application/x-crm-lead-id';
+
 function stageLabel(stage: LeadStage): string {
   return LEAD_STAGES.find((s) => s.id === stage)?.title ?? stage;
 }
@@ -40,7 +43,7 @@ export function LeadKanbanBoard({
   onDelete,
   onBlockedMove,
 }: LeadKanbanBoardProps) {
-  const { permissions } = useCRM();
+  const { permissions, session } = useCRM();
   const [draggingLeadId, setDraggingLeadId] = useState<string | null>(null);
   const [dragOverStage, setDragOverStage] = useState<LeadStage | null>(null);
 
@@ -50,7 +53,8 @@ export function LeadKanbanBoard({
 
   const handleDropOnColumn = (e: React.DragEvent, targetStage: LeadStage) => {
     e.preventDefault();
-    const leadId = e.dataTransfer.getData('text/plain') || draggingLeadId;
+    const crmLeadId = e.dataTransfer.getData(MIME_LEAD_ID);
+    const leadId = crmLeadId || draggingLeadId;
     setDragOverStage(null);
     setDraggingLeadId(null);
     if (!leadId) return;
@@ -63,20 +67,24 @@ export function LeadKanbanBoard({
     const lead = leads.find((l) => l.id === leadId);
     if (!lead || lead.stage === targetStage) return;
 
+    if (!canAccessLead(lead, session, permissions)) {
+      onBlockedMove('You do not have permission to move this lead.');
+      return;
+    }
+
     const allowedNext = ALLOWED_STAGE_TRANSITIONS[lead.stage];
     if (!allowedNext.includes(targetStage)) {
       if (allowedNext.length === 0) {
         onBlockedMove(
           `"${lead.fullName}" is in ${stageLabel(lead.stage)}, which is a final stage.`
         );
-      } else if (targetStage === 'New') {
+      } else if (targetStage === 'Won' || targetStage === 'Lost') {
         onBlockedMove(
-          `Once a lead leaves New Leads, it cannot be moved back into New Leads.`
+          `Leads in ${stageLabel(lead.stage)} must reach Negotiation before moving to ${stageLabel(targetStage)}.`
         );
       } else {
-        const expected = allowedNext.map(stageLabel).join(' or ');
         onBlockedMove(
-          `Invalid stage transition: "${lead.fullName}" in ${stageLabel(lead.stage)} can only move to ${expected}.`
+          `Invalid stage transition from ${stageLabel(lead.stage)} to ${stageLabel(targetStage)}.`
         );
       }
       return;
@@ -111,22 +119,28 @@ export function LeadKanbanBoard({
           <div
             key={col.id}
             data-stage={col.id}
-            onDragOver={(e) => {
+            onDragEnter={(e) => {
+              if (!draggingLead) return;
               e.preventDefault();
-              if (draggingLead) {
-                e.dataTransfer.dropEffect = isValidTarget ? 'move' : 'none';
-              }
               if (dragOverStage !== col.id) setDragOverStage(col.id);
             }}
-            onDragLeave={() => {
-              if (dragOverStage === col.id) setDragOverStage(null);
+            onDragOver={(e) => {
+              if (!draggingLead) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = isValidTarget ? 'move' : 'none';
+              if (dragOverStage !== col.id) setDragOverStage(col.id);
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                if (dragOverStage === col.id) setDragOverStage(null);
+              }
             }}
             onDrop={(e) => handleDropOnColumn(e, col.id)}
             className={cn(
               'flex min-w-[276px] flex-1 flex-col rounded-xl border border-slate-200 border-t-4 bg-slate-100/70 transition-all dark:border-slate-800 dark:bg-slate-900/60',
               col.accentClass,
               isDragging && isValidTarget && !isHovered && 'ring-1 ring-blue-400/60 bg-blue-50/20 dark:bg-blue-950/30',
-              isHovered && isValidTarget && 'ring-2 ring-blue-500/60 bg-blue-50/50 dark:bg-blue-950/50',
+              isHovered && isValidTarget && 'ring-2 ring-blue-500/80 bg-blue-50/50 dark:bg-blue-950/50',
               isHovered && isDragging && !isValidTarget && !isSameColumn && 'ring-2 ring-rose-300 bg-rose-50/30 dark:bg-rose-950/40',
               isDragging && !isValidTarget && !isSameColumn && 'opacity-75'
             )}
@@ -167,6 +181,16 @@ export function LeadKanbanBoard({
 
             {/* Cards List */}
             <div className="flex-1 space-y-2.5 p-2.5 min-h-[240px]">
+              {isHovered && isValidTarget && !isSameColumn && (
+                <div className="rounded-lg border border-dashed border-blue-400 bg-blue-50/90 px-3 py-2 text-center text-xs font-medium text-blue-700 dark:border-blue-600 dark:bg-blue-950/70 dark:text-blue-300">
+                  Drop here to move to {col.title}
+                </div>
+              )}
+              {isHovered && isDragging && !isValidTarget && !isSameColumn && (
+                <div className="rounded-lg border border-dashed border-rose-300 bg-rose-50/90 px-3 py-2 text-center text-xs font-medium text-rose-700 dark:border-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                  Reach Negotiation before moving to {col.title}
+                </div>
+              )}
               {colLeads.length === 0 ? (
                 <div className="flex h-36 flex-col items-center justify-center rounded-lg border border-dashed border-slate-200 bg-white/60 px-3 text-center dark:border-slate-800 dark:bg-slate-950/40">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -198,6 +222,7 @@ export function LeadKanbanBoard({
                       key={lead.id}
                       lead={lead}
                       latestOpenFollowUp={latestOpenFollowUp}
+                      isBeingDragged={draggingLeadId === lead.id}
                       onDragStartLead={setDraggingLeadId}
                       onDragEndLead={() => {
                         setDraggingLeadId(null);

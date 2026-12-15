@@ -13,13 +13,13 @@ import type {
 } from '@/types';
 import {
   CUSTOMER_STATUSES,
-  DESTINATION_COUNTRIES,
   EXPERIENCE_LEVELS,
   IMMIGRATION_SERVICES,
   QUALIFICATION_LEVELS,
   VISA_TYPES,
 } from '@/lib/constants';
 import { useCRM } from '@/context/crm-context';
+import { useIsClient } from '@/lib/hooks';
 import {
   Dialog,
   DialogContent,
@@ -39,20 +39,28 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 
 const customerSchema = z.object({
   customerCode: z.string().trim().optional(),
   fullName: z.string().trim().min(2, 'Full name is required'),
-  email: z.string().trim().email('Enter a valid email address'),
+  email: z
+    .string()
+    .trim()
+    .refine(
+      (val) => !val || z.string().email().safeParse(val).success,
+      'Enter a valid email address'
+    )
+    .optional(),
   phone: z.string().trim().min(6, 'Phone number is required'),
-  dateOfBirth: z.string().min(1, 'Date of birth is required'),
+  dateOfBirth: z.string().optional(),
   age: z.string().optional(),
   experienceLevel: z.string().optional(),
   highestQualification: z.string().optional(),
-  nationality: z.string().trim().min(2, 'Nationality is required'),
-  passportNumber: z.string().trim().min(4, 'Passport number or last 4 digits required'),
-  currentCountry: z.string().trim().min(2, 'Current country is required'),
+  nationality: z.string().trim().optional(),
+  passportNumber: z.string().trim().optional(),
+  currentCity: z.string().trim().optional(),
   interestedDestination: z.string().trim().min(2, 'Destination is required'),
   visaCategory: z.string().trim().min(2, 'Visa category is required'),
   serviceCategory: z.string().optional(),
@@ -60,7 +68,7 @@ const customerSchema = z.object({
   serviceDetails: z.record(z.string(), z.string().optional()).optional(),
   journeyStep: z.string().optional(),
   assignedCounsellorId: z.string().optional(),
-  status: z.enum(CUSTOMER_STATUSES as [CustomerStatus, ...CustomerStatus[]]),
+  status: z.enum(CUSTOMER_STATUSES as [CustomerStatus, ...CustomerStatus[]]).optional(),
   notes: z.string().optional(),
 });
 
@@ -116,6 +124,21 @@ export function CustomerFormDialog({
     return enabled && enabled.length > 0 ? enabled : IMMIGRATION_SERVICES;
   }, [settings.serviceCatalog]);
 
+  const isClient = useIsClient();
+  const nextClientCodePreview = useMemo(() => {
+    if (!isClient) return '';
+    const year = new Date().getFullYear();
+    const prefix = `Thani-${year}-`;
+    let maxSeq = 0;
+    for (const c of customers) {
+      if (c.customerCode.startsWith(prefix)) {
+        const num = Number(c.customerCode.slice(prefix.length));
+        if (!Number.isNaN(num) && num > maxSeq) maxSeq = num;
+      }
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+  }, [isClient, customers]);
+
   const {
     register,
     control,
@@ -136,7 +159,7 @@ export function CustomerFormDialog({
       highestQualification: '',
       nationality: '',
       passportNumber: '',
-      currentCountry: '',
+      currentCity: '',
       interestedDestination: 'Canada',
       visaCategory: 'Skilled Worker (PR)',
       serviceCategory: settings.application.defaultServiceCategory,
@@ -167,9 +190,9 @@ export function CustomerFormDialog({
         age: customer.age !== undefined ? String(customer.age) : '',
         experienceLevel: customer.experienceLevel ?? '',
         highestQualification: customer.highestQualification ?? '',
-        nationality: customer.nationality,
-        passportNumber: customer.passportNumber,
-        currentCountry: customer.currentCountry,
+        nationality: customer.nationality ?? '',
+        passportNumber: customer.passportNumber ?? '',
+        currentCity: customer.currentCity ?? '',
         interestedDestination: customer.interestedDestination,
         visaCategory: customer.visaCategory,
         serviceCategory: customer.serviceCategory ?? settings.application.defaultServiceCategory,
@@ -184,10 +207,8 @@ export function CustomerFormDialog({
         notes: customer.notes,
       });
     } else {
-      const year = new Date().getFullYear();
-      const nextCode = `CLT-${year}-${String(customers.length + 1).padStart(3, '0')}`;
       reset({
-        customerCode: nextCode,
+        customerCode: '',
         fullName: '',
         email: '',
         phone: '',
@@ -197,7 +218,7 @@ export function CustomerFormDialog({
         highestQualification: '',
         nationality: '',
         passportNumber: '',
-        currentCountry: '',
+        currentCity: '',
         interestedDestination: 'Canada',
         visaCategory: 'Skilled Worker (PR)',
         serviceCategory: settings.application.defaultServiceCategory,
@@ -219,27 +240,38 @@ export function CustomerFormDialog({
   }, [open, customer?.id, reset]);
 
   const onSubmit = async (values: CustomerFormValues) => {
+    const rawPassport = values.passportNumber?.trim() ?? '';
     const passportValue = settings.application.requirePassportMasking
-      ? maskPassportValue(values.passportNumber)
-      : values.passportNumber;
+      ? maskPassportValue(rawPassport)
+      : rawPassport;
     const parsedAge = values.age?.trim() ? Number(values.age.trim()) : undefined;
 
     const payload = {
-      ...values,
+      customerCode: values.customerCode?.trim() || undefined,
+      fullName: values.fullName.trim(),
+      email: values.email?.trim() ?? '',
+      phone: values.phone.trim(),
+      dateOfBirth: values.dateOfBirth?.trim() ?? '',
       age:
         parsedAge !== undefined && !Number.isNaN(parsedAge) && parsedAge >= 16 && parsedAge <= 100
           ? Math.round(parsedAge)
           : undefined,
       experienceLevel: values.experienceLevel?.trim() || undefined,
       highestQualification: values.highestQualification?.trim() || undefined,
+      nationality: values.nationality?.trim() ?? '',
+      passportNumber: passportValue,
+      currentCity: values.currentCity?.trim() ?? '',
+      interestedDestination: values.interestedDestination.trim(),
+      visaCategory: values.visaCategory.trim(),
       serviceCategory: values.serviceCategory as ImmigrationServiceCategory | undefined,
       serviceSubcategory: values.serviceSubcategory?.trim() || undefined,
       serviceDetails: (values.serviceDetails ?? {}) as ServiceSpecificDetails,
+      journeyStep: values.journeyStep?.trim() || undefined,
       assignedCounsellorId:
         values.assignedCounsellorId === 'UNASSIGNED'
           ? ''
           : values.assignedCounsellorId ?? '',
-      passportNumber: passportValue,
+      status: values.status ?? customer?.status ?? 'Active',
       notes: values.notes?.trim() ?? '',
     };
 
@@ -273,14 +305,27 @@ export function CustomerFormDialog({
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Client ID" htmlFor="cust-code" error={errors.customerCode?.message}>
-              <Input id="cust-code" placeholder="Auto-generated ID" {...register('customerCode')} />
+              <Input
+                id="cust-code"
+                value={
+                  isEditing
+                    ? customer?.customerCode ?? ''
+                    : nextClientCodePreview
+                      ? `Auto-generated (${nextClientCodePreview})`
+                      : 'Auto-generated on save'
+                }
+                readOnly
+                disabled
+                aria-label="Client ID"
+                className="bg-slate-50 font-mono text-xs text-slate-600 dark:bg-slate-900 dark:text-slate-300"
+              />
             </FormField>
 
             <FormField label="Full Name" htmlFor="cust-name" required error={errors.fullName?.message}>
               <Input id="cust-name" placeholder="Full name" {...register('fullName')} />
             </FormField>
 
-            <FormField label="Email" htmlFor="cust-email" required error={errors.email?.message}>
+            <FormField label="Email" htmlFor="cust-email" error={errors.email?.message}>
               <Input
                 id="cust-email"
                 type="email"
@@ -296,7 +341,6 @@ export function CustomerFormDialog({
             <FormField
               label="Date of Birth"
               htmlFor="cust-dob"
-              required
               error={errors.dateOfBirth?.message}
             >
               <Input id="cust-dob" type="date" {...register('dateOfBirth')} />
@@ -305,7 +349,6 @@ export function CustomerFormDialog({
             <FormField
               label="Nationality"
               htmlFor="cust-nationality"
-              required
               error={errors.nationality?.message}
             >
               <Input id="cust-nationality" placeholder="Nationality" {...register('nationality')} />
@@ -314,7 +357,6 @@ export function CustomerFormDialog({
             <FormField
               label="Passport Number"
               htmlFor="cust-passport"
-              required
               error={errors.passportNumber?.message}
             >
               <Input
@@ -325,12 +367,11 @@ export function CustomerFormDialog({
             </FormField>
 
             <FormField
-              label="Current Country"
-              htmlFor="cust-country"
-              required
-              error={errors.currentCountry?.message}
+              label="Current City"
+              htmlFor="cust-current-city"
+              error={errors.currentCity?.message}
             >
-              <Input id="cust-country" placeholder="Current country" {...register('currentCountry')} />
+              <Input id="cust-current-city" placeholder="Current city" {...register('currentCity')} />
             </FormField>
 
             <FormField
@@ -342,18 +383,13 @@ export function CustomerFormDialog({
                 control={control}
                 name="interestedDestination"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select destination" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {DESTINATION_COUNTRIES.map((country) => (
-                        <SelectItem key={country} value={country}>
-                          {country}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <CountrySelect
+                    value={field.value}
+                    onChange={field.onChange}
+                    placeholder="Select destination country"
+                    ariaLabel="Interested Destination"
+                    extraOptions={settings.application.defaultVisaDestinations}
+                  />
                 )}
               />
             </FormField>
@@ -544,12 +580,12 @@ export function CustomerFormDialog({
               )}
             </FormField>
 
-            <FormField label="Client Status" required error={errors.status?.message}>
+            <FormField label="Client Status" error={errors.status?.message}>
               <Controller
                 control={control}
                 name="status"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value ?? 'Active'} onValueChange={field.onChange}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select status" />
                     </SelectTrigger>

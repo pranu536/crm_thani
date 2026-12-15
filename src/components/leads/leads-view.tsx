@@ -108,8 +108,11 @@ export function LeadsView() {
         if (!q) return true;
         return (
           lead.fullName.toLowerCase().includes(q) ||
-          lead.email.toLowerCase().includes(q) ||
-          lead.phone.toLowerCase().includes(q)
+          (lead.email ?? '').toLowerCase().includes(q) ||
+          lead.phone.toLowerCase().includes(q) ||
+          (lead.currentCity ?? '').toLowerCase().includes(q) ||
+          (lead.referralName ?? '').toLowerCase().includes(q) ||
+          (lead.partnerAgencyName ?? '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.createdDate.localeCompare(a.createdDate));
@@ -241,6 +244,12 @@ export function LeadsView() {
   };
 
   const handleMoveStage = async (lead: Lead, stage: LeadStage) => {
+    if (!permissions.canEdit('leads')) {
+      setNotice({
+        message: 'You do not have permission to edit lead stages.',
+      });
+      return;
+    }
     if (!ALLOWED_STAGE_TRANSITIONS[lead.stage].includes(stage)) {
       setNotice({
         message: `Invalid stage transition from ${formatLeadStageLabel(lead.stage)} to ${formatLeadStageLabel(stage)}.`,

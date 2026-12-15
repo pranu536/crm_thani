@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { Counsellor } from '@/types';
 import { COUNSELLOR_STATUSES } from '@/lib/constants';
+import { hasLeadManageAllPermission } from '@/lib/permissions';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
@@ -261,6 +262,12 @@ export function CounsellorsView() {
                         : 'Unlinked'}
                     </span>
                   </div>
+                  {hasLeadManageAllPermission(c.permissions) && (
+                    <div className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 bg-blue-50/80 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300">
+                      <ShieldCheck className="h-3 w-3 shrink-0" />
+                      Manage All Leads &amp; Assign Employees
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-100 bg-slate-50/80 p-3 text-center dark:border-slate-800 dark:bg-slate-800/50">

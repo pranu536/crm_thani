@@ -113,6 +113,10 @@ export function LeadDetailDialog({
     (st) => st.id === liveLead.stage || allowedNext.includes(st.id)
   );
 
+  const assignedCounsellor = liveLead.assignedCounsellorId
+    ? counsellors.find((c) => c.id === liveLead.assignedCounsellorId)
+    : undefined;
+
   const selectableCounsellors = (() => {
     if (!liveLead.assignedCounsellorId) return activeCounsellors;
     const assigned = counsellors.find((c) => c.id === liveLead.assignedCounsellorId);
@@ -135,6 +139,7 @@ export function LeadDetailDialog({
   };
 
   const handleCounsellorChange = async (val: string) => {
+    if (!permissions.canAssignLeads) return;
     const nextId = val === 'UNASSIGNED' ? '' : val;
     await updateLead(liveLead.id, { assignedCounsellorId: nextId });
     onNotice(
@@ -150,8 +155,14 @@ export function LeadDetailDialog({
             <div>
               <DialogTitle className="text-xl">{liveLead.fullName}</DialogTitle>
               <DialogDescription className="mt-1">
-                {liveLead.interestedDestination} · {liveLead.interestedVisaType} · Source:{' '}
-                {liveLead.source}
+                {liveLead.interestedDestination} · {liveLead.interestedVisaType}
+                {liveLead.source ? ` · Source: ${liveLead.source}` : ''}
+                {liveLead.source === 'Referral' && liveLead.referralName
+                  ? ` (${liveLead.referralName})`
+                  : ''}
+                {liveLead.source === 'Partner Agency' && liveLead.partnerAgencyName
+                  ? ` (${liveLead.partnerAgencyName})`
+                  : ''}
               </DialogDescription>
             </div>
             <div className="flex items-center gap-2">
@@ -219,7 +230,7 @@ export function LeadDetailDialog({
               <div className="space-y-1.5 text-sm">
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Mail className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">{liveLead.email}</span>
+                  <span className="truncate">{liveLead.email || '—'}</span>
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -228,10 +239,26 @@ export function LeadDetailDialog({
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Globe className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <span>
-                    From {liveLead.country} → {liveLead.interestedDestination} (
-                    {liveLead.interestedVisaType})
+                    {liveLead.currentCity ? `City: ${liveLead.currentCity} → ` : ''}
+                    {liveLead.interestedDestination} ({liveLead.interestedVisaType})
                   </span>
                 </p>
+                {liveLead.source === 'Referral' && liveLead.referralName && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                      Referral Person:
+                    </span>{' '}
+                    {liveLead.referralName}
+                  </p>
+                )}
+                {liveLead.source === 'Partner Agency' && liveLead.partnerAgencyName && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    <span className="font-medium text-slate-500 dark:text-slate-400">
+                      Partner Agency:
+                    </span>{' '}
+                    {liveLead.partnerAgencyName}
+                  </p>
+                )}
                 <p className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 pt-1">
                   <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                   <span>
@@ -256,7 +283,7 @@ export function LeadDetailDialog({
                   <Select
                     value={liveLead.stage}
                     onValueChange={(val) => handleStageSelect(val as LeadStage)}
-                    disabled={isFinalStage}
+                    disabled={isFinalStage || !permissions.canEdit('leads')}
                   >
                     <SelectTrigger className="h-8 bg-white dark:bg-slate-900 text-xs">
                       <SelectValue />
@@ -276,7 +303,7 @@ export function LeadDetailDialog({
                     <UserCheck className="h-3.5 w-3.5 text-slate-400" />
                     Assigned Employee
                   </span>
-                  {permissions.canReassignRecords ? (
+                  {permissions.canAssignLeads ? (
                     <Select
                       value={liveLead.assignedCounsellorId || 'UNASSIGNED'}
                       onValueChange={handleCounsellorChange}
@@ -298,6 +325,11 @@ export function LeadDetailDialog({
                     <div className="flex h-8 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
                       {getCounsellorName(liveLead.assignedCounsellorId)}
                     </div>
+                  )}
+                  {assignedCounsellor && (
+                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {assignedCounsellor.specialization} · {assignedCounsellor.email}
+                    </p>
                   )}
                 </div>
               </div>

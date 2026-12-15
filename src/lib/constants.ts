@@ -271,9 +271,9 @@ export const VISA_TYPES = [
 ] as const;
 
 export const ALLOWED_STAGE_TRANSITIONS: Record<LeadStage, LeadStage[]> = {
-  New: ['Follow-up'],
-  'Follow-up': ['Negotiation'],
-  Negotiation: ['Won', 'Lost'],
+  New: ['Follow-up', 'Negotiation'],
+  'Follow-up': ['New', 'Negotiation'],
+  Negotiation: ['New', 'Follow-up', 'Won', 'Lost'],
   Won: [],
   Lost: [],
 };
@@ -372,10 +372,12 @@ export const LEAD_STATUSES: LeadStatus[] = [
 export const LEAD_SOURCES: LeadSource[] = [
   'Website',
   'Referral',
-  'Social Media',
-  'Walk-in',
   'Partner Agency',
-  'Webinar',
+  'Instagram',
+  'Facebook',
+  'YouTube',
+  'Google',
+  'Walk-in',
 ];
 
 export const CUSTOMER_STATUSES: CustomerStatus[] = [

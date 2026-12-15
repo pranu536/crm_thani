@@ -52,7 +52,14 @@ export function LeadFollowUpDialog({
   onOpenChange,
   onSaved,
 }: LeadFollowUpDialogProps) {
-  const { counsellors, addFollowUp, updateFollowUp, moveLeadStage } = useCRM();
+  const {
+    counsellors,
+    currentCounsellor,
+    permissions,
+    addFollowUp,
+    updateFollowUp,
+    moveLeadStage,
+  } = useCRM();
   const isEditing = Boolean(followUp);
   const [moveToFollowUpStage, setMoveToFollowUpStage] = useState(true);
 
@@ -101,7 +108,9 @@ export function LeadFollowUpDialog({
         followUpDate: new Date().toISOString().slice(0, 10),
         followUpTime: '10:00',
         type: 'Phone Call',
-        assignedCounsellorId: lead.assignedCounsellorId || 'UNASSIGNED',
+        assignedCounsellorId: permissions.canAssignLeads
+          ? lead.assignedCounsellorId || 'UNASSIGNED'
+          : currentCounsellor?.id || 'UNASSIGNED',
         notes: '',
       });
     }
@@ -211,26 +220,32 @@ export function LeadFollowUpDialog({
               label="Assigned Employee"
               error={errors.assignedCounsellorId?.message}
             >
-              <Controller
-                control={control}
-                name="assignedCounsellorId"
-                render={({ field }) => (
-                  <Select value={field.value ?? 'UNASSIGNED'} onValueChange={field.onChange}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Unassigned" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
-                      {selectableCounsellors.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name}
-                          {c.status !== 'Active' ? ` (${c.status})` : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
+              {permissions.canAssignLeads ? (
+                <Controller
+                  control={control}
+                  name="assignedCounsellorId"
+                  render={({ field }) => (
+                    <Select value={field.value ?? 'UNASSIGNED'} onValueChange={field.onChange}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Unassigned" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
+                        {selectableCounsellors.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.name}
+                            {c.status !== 'Active' ? ` (${c.status})` : ''}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  )}
+                />
+              ) : (
+                <div className="flex h-9 items-center rounded-lg border border-slate-200 bg-slate-50 px-3 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+                  {currentCounsellor?.name ?? 'Assigned Employee'} (Locked to your account)
+                </div>
+              )}
             </FormField>
           </div>
 

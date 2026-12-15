@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   BellPlus,
   CalendarClock,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { FollowUp, Lead, LeadStage } from '@/types';
 import { ALLOWED_STAGE_TRANSITIONS } from '@/lib/constants';
+import { canAccessLead } from '@/lib/rbac';
 import { useCRM } from '@/context/crm-context';
 import {
   DropdownMenu,
@@ -32,6 +34,7 @@ import { useIsClient } from '@/lib/hooks';
 interface LeadKanbanCardProps {
   lead: Lead;
   latestOpenFollowUp?: FollowUp;
+  isBeingDragged?: boolean;
   onDragStartLead: (leadId: string) => void;
   onDragEndLead: () => void;
   onView: (lead: Lead) => void;
@@ -46,6 +49,7 @@ interface LeadKanbanCardProps {
 export function LeadKanbanCard({
   lead,
   latestOpenFollowUp,
+  isBeingDragged = false,
   onDragStartLead,
   onDragEndLead,
   onView,
@@ -56,24 +60,29 @@ export function LeadKanbanCard({
   onRequestLost,
   onDelete,
 }: LeadKanbanCardProps) {
-  const { getCounsellorName, permissions } = useCRM();
+  const { getCounsellorName, permissions, session } = useCRM();
   const isClient = useIsClient();
   const todayISO = isClient ? new Date().toISOString().slice(0, 10) : '';
 
   const allowedNext = ALLOWED_STAGE_TRANSITIONS[lead.stage];
   const isFinalStage = allowedNext.length === 0;
+  const canMoveLead =
+    !isFinalStage &&
+    permissions.canEdit('leads') &&
+    canAccessLead(lead, session, permissions);
   const nextFollowUpDate = latestOpenFollowUp?.followUpDate ?? lead.nextFollowUpAt;
   const isFollowUpOverdue =
     Boolean(nextFollowUpDate) && Boolean(todayISO) && nextFollowUpDate! < todayISO;
 
   return (
     <div
-      draggable={!isFinalStage && permissions.canEdit('leads')}
+      draggable={canMoveLead}
       onDragStart={(e) => {
-        if (isFinalStage || !permissions.canEdit('leads')) {
+        if (!canMoveLead) {
           e.preventDefault();
           return;
         }
+        e.dataTransfer.setData('application/x-crm-lead-id', lead.id);
         e.dataTransfer.setData('text/plain', lead.id);
         e.dataTransfer.effectAllowed = 'move';
         onDragStartLead(lead.id);
@@ -81,7 +90,8 @@ export function LeadKanbanCard({
       onDragEnd={onDragEndLead}
       className={cn(
         'group rounded-xl border border-slate-200/90 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-150 hover:border-slate-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700',
-        !isFinalStage && permissions.canEdit('leads') && 'cursor-grab active:cursor-grabbing hover:-translate-y-0.5'
+        canMoveLead && 'cursor-grab active:cursor-grabbing hover:-translate-y-0.5',
+        isBeingDragged && 'opacity-50 ring-2 ring-blue-400/60'
       )}
     >
       {/* Header: Name + 3-dot Action Menu */}
@@ -122,19 +132,29 @@ export function LeadKanbanCard({
               </>
             )}
 
-            {permissions.canEdit('leads') && allowedNext.length > 0 && (
+            {canMoveLead && allowedNext.length > 0 && (
               <>
                 <DropdownMenuSeparator />
-                {allowedNext.includes('Negotiation') && (
-                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'Negotiation')}>
-                    <ArrowRight className="h-4 w-4 text-indigo-600" />
-                    <span>Move to Negotiation</span>
+                {allowedNext.includes('New') && (
+                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'New')}>
+                    <ArrowLeft className="h-4 w-4 text-blue-600" />
+                    <span>Move to New Leads</span>
                   </DropdownMenuItem>
                 )}
                 {allowedNext.includes('Follow-up') && (
                   <DropdownMenuItem onClick={() => onMoveStage(lead, 'Follow-up')}>
-                    <ArrowRight className="h-4 w-4 text-amber-600" />
+                    {lead.stage === 'Negotiation' ? (
+                      <ArrowLeft className="h-4 w-4 text-amber-600" />
+                    ) : (
+                      <ArrowRight className="h-4 w-4 text-amber-600" />
+                    )}
                     <span>Move to Follow-ups</span>
+                  </DropdownMenuItem>
+                )}
+                {allowedNext.includes('Negotiation') && (
+                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'Negotiation')}>
+                    <ArrowRight className="h-4 w-4 text-indigo-600" />
+                    <span>Move to Negotiation</span>
                   </DropdownMenuItem>
                 )}
                 {allowedNext.includes('Won') && (
@@ -174,10 +194,12 @@ export function LeadKanbanCard({
           <Phone className="h-3 w-3 text-slate-400 shrink-0" />
           <span className="truncate">{lead.phone}</span>
         </p>
-        <p className="flex items-center gap-1.5 truncate">
-          <Mail className="h-3 w-3 text-slate-400 shrink-0" />
-          <span className="truncate">{lead.email}</span>
-        </p>
+        {lead.email && (
+          <p className="flex items-center gap-1.5 truncate">
+            <Mail className="h-3 w-3 text-slate-400 shrink-0" />
+            <span className="truncate">{lead.email}</span>
+          </p>
+        )}
       </div>
 
       {/* Destination, Visa & Source */}
@@ -186,14 +208,26 @@ export function LeadKanbanCard({
           <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
             {lead.interestedDestination}
           </span>
-          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 border border-slate-200/70 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700 shrink-0">
-            {lead.source}
-          </span>
+          {lead.source && (
+            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 border border-slate-200/70 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700 shrink-0">
+              {lead.source}
+            </span>
+          )}
         </div>
         <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
           {lead.serviceCategory ? `${lead.serviceCategory} · ` : ''}
           {lead.interestedVisaType}
         </p>
+        {lead.source === 'Referral' && lead.referralName && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            Referral: {lead.referralName}
+          </p>
+        )}
+        {lead.source === 'Partner Agency' && lead.partnerAgencyName && (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            Agency: {lead.partnerAgencyName}
+          </p>
+        )}
       </div>
 
       {/* Column-specific subtle details */}

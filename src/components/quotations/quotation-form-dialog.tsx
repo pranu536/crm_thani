@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { useForm, useWatch } from 'react-hook-form';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
@@ -17,6 +17,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/shared/form-field';
+import { CountrySelect } from '@/components/shared/country-select';
 import {
   DESTINATION_COUNTRIES,
   IMMIGRATION_SERVICES,
@@ -310,13 +311,19 @@ export function QuotationFormDialog({
             </FormField>
 
             <FormField label="Destination Country" required error={errors.destinationCountry?.message}>
-              <select {...register('destinationCountry')} className={selectClasses}>
-                {DESTINATION_COUNTRIES.map((country) => (
-                  <option key={country} value={country}>
-                    {country}
-                  </option>
-                ))}
-              </select>
+              <Controller
+                control={control}
+                name="destinationCountry"
+                render={({ field }) => (
+                  <CountrySelect
+                    value={field.value}
+                    onChange={field.onChange}
+                    placeholder="Select destination country"
+                    ariaLabel="Destination Country"
+                    extraOptions={settings.application.defaultVisaDestinations}
+                  />
+                )}
+              />
             </FormField>
 
             <FormField label="Visa Category" required error={errors.visaCategory?.message}>
