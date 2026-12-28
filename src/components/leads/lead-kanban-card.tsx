@@ -4,6 +4,7 @@ import React from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   BellPlus,
   CalendarClock,
   CheckCircle2,
@@ -17,7 +18,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { FollowUp, Lead, LeadStage } from '@/types';
-import { ALLOWED_STAGE_TRANSITIONS } from '@/lib/constants';
+import { ALLOWED_STAGE_TRANSITIONS, LEAD_STAGES } from '@/lib/constants';
+import { formatOverdueDuration, parseFollowUpTimestamp, toLocalDateISO } from '@/lib/followup-analytics';
 import { canAccessLead } from '@/lib/rbac';
 import { useCRM } from '@/context/crm-context';
 import {
@@ -43,6 +45,7 @@ interface LeadKanbanCardProps {
   onMoveStage: (lead: Lead, stage: LeadStage) => void;
   onRequestWon: (lead: Lead) => void;
   onRequestLost: (lead: Lead) => void;
+  onRequestReassign?: (lead: Lead) => void;
   onDelete: (lead: Lead) => void;
 }
 
@@ -58,11 +61,13 @@ export function LeadKanbanCard({
   onMoveStage,
   onRequestWon,
   onRequestLost,
+  onRequestReassign,
   onDelete,
 }: LeadKanbanCardProps) {
   const { getCounsellorName, permissions, session } = useCRM();
   const isClient = useIsClient();
-  const todayISO = isClient ? new Date().toISOString().slice(0, 10) : '';
+  const now = isClient ? new Date() : null;
+  const todayISO = now ? toLocalDateISO(now) : '';
 
   const allowedNext = ALLOWED_STAGE_TRANSITIONS[lead.stage];
   const isFinalStage = allowedNext.length === 0;
@@ -70,9 +75,16 @@ export function LeadKanbanCard({
     !isFinalStage &&
     permissions.canEdit('leads') &&
     canAccessLead(lead, session, permissions);
-  const nextFollowUpDate = latestOpenFollowUp?.followUpDate ?? lead.nextFollowUpAt;
-  const isFollowUpOverdue =
-    Boolean(nextFollowUpDate) && Boolean(todayISO) && nextFollowUpDate! < todayISO;
+  const nextFollowUpDate = lead.nextFollowUpAt ?? latestOpenFollowUp?.followUpDate;
+  const nextFollowUpTime = lead.nextFollowUpTime ?? latestOpenFollowUp?.followUpTime;
+  const scheduledMs = parseFollowUpTimestamp(nextFollowUpDate, nextFollowUpTime);
+  const overdueMinutes =
+    !isFinalStage && now && scheduledMs !== null && scheduledMs < now.getTime()
+      ? Math.max(1, Math.floor((now.getTime() - scheduledMs) / 60000))
+      : 0;
+  const isFollowUpOverdue = overdueMinutes > 0;
+  const isDueToday = !isFinalStage && !isFollowUpOverdue && Boolean(todayISO) && nextFollowUpDate === todayISO;
+  const currentStageIndex = LEAD_STAGES.findIndex((s) => s.id === lead.stage);
 
   return (
     <div
@@ -135,40 +147,47 @@ export function LeadKanbanCard({
             {canMoveLead && allowedNext.length > 0 && (
               <>
                 <DropdownMenuSeparator />
-                {allowedNext.includes('New') && (
-                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'New')}>
-                    <ArrowLeft className="h-4 w-4 text-blue-600" />
-                    <span>Move to New Leads</span>
-                  </DropdownMenuItem>
-                )}
-                {allowedNext.includes('Follow-up') && (
-                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'Follow-up')}>
-                    {lead.stage === 'Negotiation' ? (
-                      <ArrowLeft className="h-4 w-4 text-amber-600" />
-                    ) : (
-                      <ArrowRight className="h-4 w-4 text-amber-600" />
-                    )}
-                    <span>Move to Follow-ups</span>
-                  </DropdownMenuItem>
-                )}
-                {allowedNext.includes('Negotiation') && (
-                  <DropdownMenuItem onClick={() => onMoveStage(lead, 'Negotiation')}>
-                    <ArrowRight className="h-4 w-4 text-indigo-600" />
-                    <span>Move to Negotiation</span>
-                  </DropdownMenuItem>
-                )}
-                {allowedNext.includes('Won') && (
+                {LEAD_STAGES.filter(
+                  (s) =>
+                    s.id !== 'Converted' &&
+                    s.id !== 'Lost' &&
+                    allowedNext.includes(s.id)
+                ).map((s) => {
+                  const targetIdx = LEAD_STAGES.findIndex((st) => st.id === s.id);
+                  const isBackward = targetIdx < currentStageIndex;
+                  return (
+                    <DropdownMenuItem key={s.id} onClick={() => onMoveStage(lead, s.id)}>
+                      {isBackward ? (
+                        <ArrowLeft className="h-4 w-4 text-slate-500" />
+                      ) : (
+                        <ArrowRight className="h-4 w-4 text-blue-600" />
+                      )}
+                      <span>Move to {s.title}</span>
+                    </DropdownMenuItem>
+                  );
+                })}
+                {allowedNext.includes('Converted') && (
                   <DropdownMenuItem onClick={() => onRequestWon(lead)}>
                     <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                    <span className="text-emerald-700 font-medium">Confirm Lead</span>
+                    <span className="text-emerald-700 font-medium">Mark Converted</span>
                   </DropdownMenuItem>
                 )}
                 {allowedNext.includes('Lost') && (
                   <DropdownMenuItem onClick={() => onRequestLost(lead)}>
                     <XCircle className="h-4 w-4 text-rose-600" />
-                    <span className="text-rose-700 font-medium">Reject Lead</span>
+                    <span className="text-rose-700 font-medium">Mark Lost</span>
                   </DropdownMenuItem>
                 )}
+              </>
+            )}
+
+            {permissions.canAssignLeads && onRequestReassign && !isFinalStage && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => onRequestReassign(lead)}>
+                  <ArrowRightLeft className="h-4 w-4 text-blue-600" />
+                  <span>Reassign Employee</span>
+                </DropdownMenuItem>
               </>
             )}
 
@@ -230,53 +249,66 @@ export function LeadKanbanCard({
         )}
       </div>
 
-      {/* Column-specific subtle details */}
-      {lead.stage === 'Follow-up' && (
-        <div className="mt-2 space-y-1 text-[11px] text-slate-600 dark:text-slate-400">
-          {lead.lastContactDate && (
-            <p className="text-slate-500 dark:text-slate-400">
-              Last contact: {formatDate(lead.lastContactDate)}
-            </p>
-          )}
-          {latestOpenFollowUp?.notes && (
-            <p className="line-clamp-2 text-slate-600 dark:text-slate-300 italic">
-              {latestOpenFollowUp.notes}
-            </p>
-          )}
-        </div>
+      {/* Latest remark summary */}
+      {(lead.lastRemark || latestOpenFollowUp?.notes) && (
+        <p className="mt-2 line-clamp-2 text-[11px] text-slate-600 dark:text-slate-300 italic">
+          {lead.lastRemark || latestOpenFollowUp?.notes}
+        </p>
       )}
 
       {lead.stage === 'Lost' && lead.lostReason && (
         <div className="mt-2 rounded-md bg-rose-50 px-2 py-1 text-[11px] font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 truncate">
-          Rejected: {lead.lostReason}
+          Lost: {lead.lostReason}
         </div>
       )}
 
-      {/* Next Follow-up Date (if applicable) */}
-      {nextFollowUpDate && lead.stage !== 'Won' && lead.stage !== 'Lost' && (
+      {/* Next Follow-up Date & Time (Red = Overdue, Orange = Due Today, Slate = Scheduled) */}
+      {!isFinalStage && nextFollowUpDate ? (
         <div
           className={cn(
-            'mt-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium',
+            'mt-2 flex items-center justify-between gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium',
             isFollowUpOverdue
-              ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-              : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+              ? 'bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/60'
+              : isDueToday
+                ? 'bg-orange-50 text-orange-800 border border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800/60'
+                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
           )}
         >
-          <CalendarClock className="h-3 w-3 shrink-0" />
-          <span>
-            {isFollowUpOverdue ? 'Overdue: ' : 'Next follow-up: '}
-            {formatDate(nextFollowUpDate)}
+          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+            <CalendarClock className="h-3 w-3 shrink-0" />
+            <span className="truncate">
+              {isFollowUpOverdue
+                ? formatOverdueDuration(overdueMinutes)
+                : isDueToday
+                  ? `Today ${nextFollowUpTime ? `at ${nextFollowUpTime}` : ''}`
+                  : `${formatDate(nextFollowUpDate)}${nextFollowUpTime ? ` · ${nextFollowUpTime}` : ''}`}
+            </span>
           </span>
         </div>
-      )}
+      ) : !isFinalStage ? (
+        <div className="mt-2 flex items-center gap-1.5 rounded-md border border-dashed border-amber-300 bg-amber-50/70 px-2 py-1 text-[11px] font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+          <CalendarClock className="h-3 w-3 shrink-0" />
+          <span>Follow-up not scheduled</span>
+        </div>
+      ) : null}
 
-      {/* Footer: Counsellor + Current Status */}
+      {/* Footer: Counsellor + Quick Update Follow-up CTA */}
       <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
         <span className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-400 truncate">
           <UserCheck className="h-3 w-3 text-slate-400 shrink-0" />
           <span className="truncate">{getCounsellorName(lead.assignedCounsellorId)}</span>
         </span>
-        <StatusBadge status={lead.status} className="text-[11px] px-2 py-0" />
+        {permissions.canEdit('leads') && !isFinalStage ? (
+          <button
+            type="button"
+            onClick={() => onAddFollowUp(lead)}
+            className="shrink-0 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300 cursor-pointer"
+          >
+            Log Activity
+          </button>
+        ) : (
+          <StatusBadge status={lead.stage} className="text-[11px] px-2 py-0" />
+        )}
       </div>
     </div>
   );

@@ -3,6 +3,7 @@ import type {
   AppointmentType,
   CounsellorStatus,
   CustomerStatus,
+  FollowUpOutcome,
   FollowUpStatus,
   FollowUpType,
   ImmigrationJourneyStep,
@@ -225,7 +226,8 @@ export const DEFAULT_IMMIGRATION_JOURNEY: ImmigrationJourneyStep[] = [
     id: 'step-3',
     order: 3,
     title: 'Start the Process',
-    description: 'Approve quotation, issue retainer invoice, and onboard client.',
+    // Quotations temporarily disabled: approve service scope wording instead of quotation
+    description: 'Confirm service scope, issue retainer invoice, and onboard client.',
     enabled: true,
   },
   {
@@ -270,11 +272,29 @@ export const VISA_TYPES = [
   'Language Coaching Program',
 ] as const;
 
+const ACTIVE_LEAD_STAGES: LeadStage[] = [
+  'New',
+  'Contacted',
+  'Interested',
+  'Documents Pending',
+  'Payment Pending',
+];
+
 export const ALLOWED_STAGE_TRANSITIONS: Record<LeadStage, LeadStage[]> = {
-  New: ['Follow-up', 'Negotiation'],
-  'Follow-up': ['New', 'Negotiation'],
-  Negotiation: ['New', 'Follow-up', 'Won', 'Lost'],
-  Won: [],
+  New: [...ACTIVE_LEAD_STAGES.filter((s) => s !== 'New'), 'Converted', 'Lost'],
+  Contacted: [...ACTIVE_LEAD_STAGES.filter((s) => s !== 'Contacted'), 'Converted', 'Lost'],
+  Interested: [...ACTIVE_LEAD_STAGES.filter((s) => s !== 'Interested'), 'Converted', 'Lost'],
+  'Documents Pending': [
+    ...ACTIVE_LEAD_STAGES.filter((s) => s !== 'Documents Pending'),
+    'Converted',
+    'Lost',
+  ],
+  'Payment Pending': [
+    ...ACTIVE_LEAD_STAGES.filter((s) => s !== 'Payment Pending'),
+    'Converted',
+    'Lost',
+  ],
+  Converted: [],
   Lost: [],
 };
 
@@ -287,47 +307,63 @@ export const LEAD_STAGES: Array<{
 }> = [
   {
     id: 'New',
-    title: 'New Leads',
-    description: 'Newly received enquiries awaiting initial review',
+    title: 'New',
+    description: 'Newly created leads awaiting first contact',
     accentClass: 'border-t-blue-600',
     badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
   },
   {
-    id: 'Follow-up',
-    title: 'Follow-ups',
-    description: 'Scheduled calls, meetings, or client communications',
-    accentClass: 'border-t-amber-500',
-    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+    id: 'Contacted',
+    title: 'Contacted',
+    description: 'Initial call or WhatsApp outreach initiated',
+    accentClass: 'border-t-sky-500',
+    badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
   },
   {
-    id: 'Negotiation',
-    title: 'Negotiation',
-    description: 'Discussing services, visa requirements, fees & agreements',
+    id: 'Interested',
+    title: 'Interested',
+    description: 'Prospect expressed interest and is evaluating options',
     accentClass: 'border-t-indigo-600',
     badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
   },
   {
-    id: 'Won',
-    title: 'Confirm',
-    description: 'Confirmed leads converted to clients',
+    id: 'Documents Pending',
+    title: 'Documents Pending',
+    description: 'Awaiting eligibility or application documents',
+    accentClass: 'border-t-amber-500',
+    badgeClass: 'bg-amber-50 text-amber-700 border-amber-200',
+  },
+  {
+    id: 'Payment Pending',
+    title: 'Payment Pending',
+    description: 'Awaiting fee confirmation or payment clearance',
+    accentClass: 'border-t-orange-500',
+    badgeClass: 'bg-orange-50 text-orange-700 border-orange-200',
+  },
+  {
+    id: 'Converted',
+    title: 'Converted',
+    description: 'Confirmed leads converted into client profiles',
     accentClass: 'border-t-emerald-600',
     badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   },
   {
     id: 'Lost',
-    title: 'Reject',
-    description: 'Rejected leads with recorded reason',
+    title: 'Lost',
+    description: 'Closed unsuccessful leads with mandatory reason',
     accentClass: 'border-t-rose-600',
     badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
   },
 ];
 
 export const LEAD_STAGE_LABELS: Record<LeadStage, string> = {
-  New: 'New Leads',
-  'Follow-up': 'Follow-ups',
-  Negotiation: 'Negotiation',
-  Won: 'Confirm',
-  Lost: 'Reject',
+  New: 'New',
+  Contacted: 'Contacted',
+  Interested: 'Interested',
+  'Documents Pending': 'Documents Pending',
+  'Payment Pending': 'Payment Pending',
+  Converted: 'Converted',
+  Lost: 'Lost',
 };
 
 export function formatLeadStageLabel(stage: LeadStage | string): string {
@@ -335,8 +371,6 @@ export function formatLeadStageLabel(stage: LeadStage | string): string {
 }
 
 export function formatLeadStatusLabel(status: LeadStatus | string): string {
-  if (status === 'Won') return 'Confirm';
-  if (status === 'Lost') return 'Reject';
   return status;
 }
 
@@ -352,16 +386,30 @@ export const LOST_REASONS: LostReason[] = [
 ];
 
 export const LEAD_FOLLOW_UP_TYPES: FollowUpType[] = [
-  'Phone Call',
+  'Call',
   'WhatsApp',
-  'Email',
   'Meeting',
+  'Other',
+];
+
+export const FOLLOW_UP_OUTCOMES: FollowUpOutcome[] = [
+  'Connected / Interested',
+  'Callback Requested',
+  'Documents Requested',
+  'Payment Pending',
+  'No Answer',
+  'Busy / Call Later',
+  'Not Interested',
+  'Converted',
   'Other',
 ];
 
 export const LEAD_STATUSES: LeadStatus[] = [
   'New',
   'Contacted',
+  'Interested',
+  'Documents Pending',
+  'Payment Pending',
   'Qualified',
   'Converted',
   'Not Interested',
@@ -451,7 +499,8 @@ export const NAV_ITEMS = [
   { label: 'Leads', href: '/leads', icon: 'UserPlus' },
   { label: 'Clients', href: '/clients', icon: 'Users' },
   { label: 'Employees', href: '/employees', icon: 'UserCheck' },
-  { label: 'Quotations', href: '/quotations', icon: 'FileSpreadsheet' },
+  // Temporarily disabled Quotations module navigation
+  // { label: 'Quotations', href: '/quotations', icon: 'FileSpreadsheet' },
   { label: 'Invoices', href: '/invoices', icon: 'Receipt' },
   { label: 'Appointments', href: '/appointments', icon: 'CalendarDays' },
   { label: 'Reports', href: '/reports', icon: 'BarChart3' },
@@ -471,14 +520,16 @@ export const STATUS_BADGE_MAP: Record<string, string> = {
 
   // Blue / Primary / Info
   New: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
-  Negotiation: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/70',
-  'Follow-up': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+  Interested: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800/70',
   Qualified: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
   Sent: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
   Scheduled: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800/70',
   Contacted: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70',
 
   // Orange / Warning / Pending
+  'Documents Pending': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
+  'Payment Pending': 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800/70',
+  'Due Today': 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800/70',
   Pending: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
   'On Hold': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',
   'On Leave': 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70',

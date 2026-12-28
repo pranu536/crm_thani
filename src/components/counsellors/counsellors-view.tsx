@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Eye,
   KeyRound,
+  LayoutGrid,
+  List,
   Mail,
   Pencil,
   Phone,
@@ -21,6 +23,7 @@ import {
 import type { Counsellor } from '@/types';
 import { COUNSELLOR_STATUSES } from '@/lib/constants';
 import { hasLeadManageAllPermission } from '@/lib/permissions';
+import { cn } from '@/lib/utils';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
@@ -42,18 +45,28 @@ import { CounsellorFormDialog } from '@/components/counsellors/counsellor-form-d
 import { CounsellorProfileDialog } from '@/components/counsellors/counsellor-profile-dialog';
 import { AssignLeadDialog } from '@/components/counsellors/assign-lead-dialog';
 import { ReassignCaseloadDialog } from '@/components/counsellors/reassign-caseload-dialog';
+import {
+  EmployeeListTable,
+  type EnrichedEmployee,
+} from '@/components/counsellors/employee-list-table';
+
+type EmployeesViewMode = 'list' | 'grid';
 
 export function CounsellorsView() {
   const {
     counsellors,
     leads,
     customers,
+    permissions,
     deleteCounsellor,
     deactivateCounsellorAccess,
     reactivateCounsellorAccess,
   } = useCRM();
 
+  const [viewMode, setViewMode] = useState<EmployeesViewMode>('list');
   const [search, setSearch] = useState('');
+  const [departmentFilter, setDepartmentFilter] = useState<string>('ALL');
+  const [roleFilter, setRoleFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
 
   const [formOpen, setFormOpen] = useState(false);
@@ -67,43 +80,69 @@ export function CounsellorsView() {
   const [deletingCounsellor, setDeletingCounsellor] = useState<Counsellor | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const enrichedCounsellors = useMemo(() => {
+  const departmentOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of counsellors) {
+      if (c.specialization?.trim()) set.add(c.specialization.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [counsellors]);
+
+  const enrichedCounsellors: EnrichedEmployee[] = useMemo(() => {
     const q = search.trim().toLowerCase();
     return counsellors
-      .filter((c) => {
-        if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
-        if (!q) return true;
-        return (
-          c.name.toLowerCase().includes(q) ||
-          c.email.toLowerCase().includes(q) ||
-          c.specialization.toLowerCase().includes(q)
-        );
-      })
       .map((c) => {
         const assignedLeads = leads.filter((l) => l.assignedCounsellorId === c.id);
         const assignedCustomers = customers.filter(
           (cust) => cust.assignedCounsellorId === c.id
         );
         const convertedLeads = assignedLeads.filter(
-          (l) => l.stage === 'Won' || l.status === 'Converted'
-        ).length;
+          (l) => l.stage === 'Converted' || l.status === 'Converted'
+        );
+        const activeLeads = assignedLeads.filter(
+          (l) => l.stage !== 'Converted' && l.stage !== 'Lost'
+        );
         const totalPool = assignedLeads.length + assignedCustomers.length;
         const conversionRate =
           totalPool > 0
-            ? Math.round(((convertedLeads + assignedCustomers.length) / totalPool) * 100)
+            ? Math.round(((convertedLeads.length + assignedCustomers.length) / totalPool) * 100)
             : 0;
+        const roleLabel = hasLeadManageAllPermission(c.permissions)
+          ? 'Lead Manager'
+          : 'Employee';
         return {
           ...c,
           leadCount: assignedLeads.length,
+          activeLeadCount: activeLeads.length,
+          convertedLeadCount: convertedLeads.length,
           customerCount: assignedCustomers.length,
           conversionRate,
+          roleLabel,
         };
+      })
+      .filter((c) => {
+        if (statusFilter !== 'ALL' && c.status !== statusFilter) return false;
+        if (departmentFilter !== 'ALL' && c.specialization !== departmentFilter) return false;
+        if (roleFilter !== 'ALL' && c.roleLabel !== roleFilter) return false;
+        if (!q) return true;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          c.phone.toLowerCase().includes(q) ||
+          c.email.toLowerCase().includes(q) ||
+          c.specialization.toLowerCase().includes(q)
+        );
       });
-  }, [counsellors, leads, customers, search, statusFilter]);
+  }, [counsellors, leads, customers, search, statusFilter, departmentFilter, roleFilter]);
 
   const activeCounsellors = counsellors.filter((c) => c.status === 'Active').length;
   const totalAssignedLeads = leads.length;
   const totalAssignedCustomers = customers.length;
+  const canManageEmployees =
+    permissions.canManageCounsellors || permissions.canCreate('employees');
+  const canEditEmployees =
+    permissions.canManageCounsellors || permissions.canEdit('employees');
+  const canDeleteEmployees =
+    permissions.canManageCounsellors || permissions.canDelete('employees');
 
   return (
     <div className="space-y-5">
@@ -111,15 +150,51 @@ export function CounsellorsView() {
         title="Employee Management"
         description="Manage consultancy employees, service specializations, caseload distribution, and conversion performance."
         actions={
-          <Button
-            onClick={() => {
-              setEditingCounsellor(null);
-              setFormOpen(true);
-            }}
-          >
-            <Plus className="h-4 w-4" />
-            Add Employee
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Employees view switcher"
+              className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 shadow-2xs dark:border-slate-700 dark:bg-slate-900"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  viewMode === 'list'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                <List className="h-3.5 w-3.5" />
+                List View
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                  viewMode === 'grid'
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                Grid View
+              </button>
+            </div>
+            {canManageEmployees && (
+              <Button
+                onClick={() => {
+                  setEditingCounsellor(null);
+                  setFormOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                Add Employee
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -157,51 +232,127 @@ export function CounsellorsView() {
         />
       </div>
 
-      {/* Filters */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search employee or specialization..."
-            className="pl-9 bg-white dark:bg-[#0B1B2B]"
-          />
-        </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-[160px] bg-white dark:bg-[#0B1B2B]">
-            <SelectValue placeholder="Status" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">All Statuses</SelectItem>
-            {COUNSELLOR_STATUSES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      {/* Search & Filters (shared across List View & Grid View) */}
+      <Card>
+        <CardContent className="p-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="relative flex-1 lg:max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by name, phone, or email..."
+                aria-label="Search employees"
+                className="pl-9 bg-white dark:bg-[#0B1B2B]"
+              />
+            </div>
 
-      {/* Employee Cards Grid */}
-      {enrichedCounsellors.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                <SelectTrigger className="h-9 w-[180px] text-xs bg-white dark:bg-[#0B1B2B]">
+                  <SelectValue placeholder="All Departments" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Departments</SelectItem>
+                  {departmentOptions.map((dept) => (
+                    <SelectItem key={dept} value={dept}>
+                      {dept}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select value={roleFilter} onValueChange={setRoleFilter}>
+                <SelectTrigger className="h-9 w-[155px] text-xs bg-white dark:bg-[#0B1B2B]">
+                  <SelectValue placeholder="All Roles" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Roles</SelectItem>
+                  <SelectItem value="Employee">Employee</SelectItem>
+                  <SelectItem value="Lead Manager">Lead Manager</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <SelectTrigger className="h-9 w-[155px] text-xs bg-white dark:bg-[#0B1B2B]">
+                  <SelectValue placeholder="All Statuses" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">All Statuses</SelectItem>
+                  {COUNSELLOR_STATUSES.map((s) => (
+                    <SelectItem key={s} value={s}>
+                      {s}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              {(search ||
+                departmentFilter !== 'ALL' ||
+                roleFilter !== 'ALL' ||
+                statusFilter !== 'ALL') && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSearch('');
+                    setDepartmentFilter('ALL');
+                    setRoleFilter('ALL');
+                    setStatusFilter('ALL');
+                  }}
+                >
+                  Clear All
+                </Button>
+              )}
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Employees List View (default) or Grid View */}
+      {counsellors.length === 0 ? (
         <EmptyState
           icon={UserCheck}
-          title={
-            counsellors.length === 0
-              ? 'No employees added yet.'
-              : 'No employees match your filter'
+          title="No employees added yet."
+          description="Add your first employee to assign leads and manage client cases."
+          actionLabel={canManageEmployees ? 'Add Employee' : undefined}
+          onAction={
+            canManageEmployees
+              ? () => {
+                  setEditingCounsellor(null);
+                  setFormOpen(true);
+                }
+              : undefined
           }
-          description={
-            counsellors.length === 0
-              ? 'Add your first employee to assign leads and manage client cases.'
-              : 'Clear the search filter or add a new employee.'
-          }
-          actionLabel="Add Employee"
-          onAction={() => {
-            setEditingCounsellor(null);
+        />
+      ) : viewMode === 'list' ? (
+        <EmployeeListTable
+          employees={enrichedCounsellors}
+          onView={(c) => setViewingCounsellor(c)}
+          onEdit={(c) => {
+            setEditingCounsellor(c);
             setFormOpen(true);
           }}
+          onAssignLead={(c) => setAssigningCounsellor(c)}
+          onReassignCaseload={(c) => setReassigningCounsellor(c)}
+          onToggleAccess={(c) => setTogglingAccessCounsellor(c)}
+          onDelete={(c) => setDeletingCounsellor(c)}
+        />
+      ) : enrichedCounsellors.length === 0 ? (
+        <EmptyState
+          icon={UserCheck}
+          title="No employees match your filter"
+          description="Clear the search filter or adjust department, role, and status filters."
+          actionLabel={canManageEmployees ? 'Add Employee' : undefined}
+          onAction={
+            canManageEmployees
+              ? () => {
+                  setEditingCounsellor(null);
+                  setFormOpen(true);
+                }
+              : undefined
+          }
         />
       ) : (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -313,27 +464,31 @@ export function CounsellorsView() {
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="flex-1"
-                    onClick={() => setAssigningCounsellor(c)}
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    Assign Lead
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setReassigningCounsellor(c)}
-                    title="Reassign Leads & Clients"
-                    aria-label={`Reassign caseload for ${c.name}`}
-                  >
-                    <ArrowRightLeft className="h-3.5 w-3.5" />
-                    Reassign
-                  </Button>
+                  {permissions.canAssignLeads && (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="flex-1"
+                        onClick={() => setAssigningCounsellor(c)}
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        Assign Lead
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setReassigningCounsellor(c)}
+                        title="Reassign Leads & Clients"
+                        aria-label={`Reassign caseload for ${c.name}`}
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5" />
+                        Reassign
+                      </Button>
+                    </>
+                  )}
                   <Button
                     type="button"
                     size="icon"
@@ -343,53 +498,59 @@ export function CounsellorsView() {
                   >
                     <Eye className="h-4 w-4" />
                   </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`Edit ${c.name}`}
-                    onClick={() => {
-                      setEditingCounsellor(c);
-                      setFormOpen(true);
-                    }}
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={
-                      c.status === 'Inactive' ? `Reactivate ${c.name}` : `Deactivate ${c.name}`
-                    }
-                    title={
-                      c.status === 'Inactive'
-                        ? 'Reactivate Employee Access'
-                        : 'Deactivate Employee Access'
-                    }
-                    className={
-                      c.status === 'Inactive'
-                        ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
-                        : 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60'
-                    }
-                    onClick={() => setTogglingAccessCounsellor(c)}
-                  >
-                    {c.status === 'Inactive' ? (
-                      <ShieldCheck className="h-4 w-4" />
-                    ) : (
-                      <ShieldOff className="h-4 w-4" />
-                    )}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    aria-label={`Delete ${c.name}`}
-                    className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                    onClick={() => setDeletingCounsellor(c)}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
+                  {canEditEmployees && (
+                    <>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={`Edit ${c.name}`}
+                        onClick={() => {
+                          setEditingCounsellor(c);
+                          setFormOpen(true);
+                        }}
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="ghost"
+                        aria-label={
+                          c.status === 'Inactive' ? `Reactivate ${c.name}` : `Deactivate ${c.name}`
+                        }
+                        title={
+                          c.status === 'Inactive'
+                            ? 'Reactivate Employee Access'
+                            : 'Deactivate Employee Access'
+                        }
+                        className={
+                          c.status === 'Inactive'
+                            ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60'
+                            : 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/60'
+                        }
+                        onClick={() => setTogglingAccessCounsellor(c)}
+                      >
+                        {c.status === 'Inactive' ? (
+                          <ShieldCheck className="h-4 w-4" />
+                        ) : (
+                          <ShieldOff className="h-4 w-4" />
+                        )}
+                      </Button>
+                    </>
+                  )}
+                  {canDeleteEmployees && (
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      aria-label={`Delete ${c.name}`}
+                      className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                      onClick={() => setDeletingCounsellor(c)}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>

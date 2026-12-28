@@ -51,6 +51,7 @@ export interface DbCounsellorRow {
   status: 'Active' | 'On Leave' | 'Inactive';
   avatar_initials: string;
   joined_date: string;
+  created_at?: string | null;
   target_conversions: number;
   account_enabled: boolean;
   last_login_at: string | null;
@@ -96,11 +97,15 @@ export interface DbLeadRow {
   created_date: string | null;
   last_contact_date: string | null;
   next_follow_up_at: string | null;
+  next_follow_up_time?: string | null;
+  last_follow_up_at?: string | null;
+  last_remark?: string | null;
   lost_reason: string | null;
   lost_reason_notes: string | null;
   lost_at: string | null;
   converted_client_id: string | null;
   converted_at: string | null;
+  created_at?: string;
   updated_at: string;
 }
 
@@ -141,8 +146,14 @@ export interface DbFollowUpRow {
   follow_up_time: string | null;
   type: string;
   notes: string;
+  outcome?: string | null;
+  previous_stage?: string | null;
+  new_stage?: string | null;
+  next_follow_up_date?: string | null;
+  next_follow_up_time?: string | null;
   status: string;
   completed_at: string | null;
+  created_at?: string;
 }
 
 export interface DbAppointmentRow {
@@ -233,6 +244,9 @@ export interface DbActivityLogRow {
   title: string;
   description: string;
   actor_name: string;
+  activity_type?: string | null;
+  previous_value?: string | null;
+  new_value?: string | null;
   created_at: string;
 }
 
@@ -249,6 +263,7 @@ export function mapCounsellor(
     status: row.status,
     avatarInitials: row.avatar_initials || getInitials(row.name) || 'CN',
     joinedDate: row.joined_date,
+    createdAt: row.created_at ?? undefined,
     targetConversions: row.target_conversions,
     ...(permissions ? { permissions } : {}),
     account:
@@ -334,10 +349,14 @@ export function mapLead(
     status: (row.status as Lead['status']) ?? 'New',
     notes: row.notes ?? '',
     negotiationNotes: row.negotiation_notes ?? undefined,
-    createdDate: row.created_date ?? '',
+    createdDate: row.created_date ?? row.created_at?.slice(0, 10) ?? '',
+    createdAt: row.created_at ?? undefined,
     updatedAt: row.updated_at.slice(0, 10),
     lastContactDate: row.last_contact_date ?? undefined,
+    lastFollowUpAt: row.last_follow_up_at ?? undefined,
+    lastRemark: row.last_remark ?? undefined,
     nextFollowUpAt: row.next_follow_up_at ?? undefined,
+    nextFollowUpTime: row.next_follow_up_time ?? undefined,
     lostReason: (row.lost_reason as Lead['lostReason']) ?? undefined,
     lostReasonNotes: row.lost_reason_notes ?? undefined,
     lostAt: row.lost_at ?? undefined,
@@ -394,8 +413,14 @@ export function mapFollowUp(row: DbFollowUpRow, counsellors: Counsellor[]): Foll
     followUpTime: row.follow_up_time ?? undefined,
     type: row.type as FollowUp['type'],
     notes: row.notes,
+    outcome: row.outcome ?? undefined,
+    previousStage: (row.previous_stage as FollowUp['previousStage']) ?? undefined,
+    newStage: (row.new_stage as FollowUp['newStage']) ?? undefined,
+    nextFollowUpDate: row.next_follow_up_date ?? undefined,
+    nextFollowUpTime: row.next_follow_up_time ?? undefined,
     status: row.status as FollowUp['status'],
     completedAt: row.completed_at ?? undefined,
+    createdAt: row.created_at ?? undefined,
   };
 }
 
@@ -505,23 +530,19 @@ export function mapActivity(row: DbActivityLogRow): ActivityItem {
     minute: '2-digit',
   }).format(new Date(row.created_at));
 
-  const normalizeText = (text: string) =>
-    text
-      .replace('Lead Marked as Won (Linked)', 'Lead Confirmed (Linked)')
-      .replace('Lead Marked as Won', 'Lead Confirmed')
-      .replace('Client Created from Won Lead', 'Client Created from Confirmed Lead')
-      .replace('Lead Marked as Lost', 'Lead Rejected')
-      .replace('from Won Lead', 'from Confirmed Lead');
-
   return {
     id: row.id,
     entityType:
       row.entity_type === 'counsellor' ? 'lead' : (row.entity_type as ActivityItem['entityType']),
     entityId: row.entity_id,
-    title: normalizeText(row.title),
-    description: normalizeText(row.description),
+    title: row.title,
+    description: row.description,
     actor: row.actor_name,
     timestamp: formattedTime,
+    createdAt: row.created_at,
+    activityType: row.activity_type ?? undefined,
+    previousValue: row.previous_value ?? undefined,
+    newValue: row.new_value ?? undefined,
   };
 }
 

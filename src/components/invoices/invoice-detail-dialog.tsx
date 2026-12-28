@@ -142,12 +142,14 @@ export function InvoiceDetailDialog({
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Issued: {formatDate(invoice.invoiceDate)} · Due: {formatDate(invoice.dueDate)}
               </p>
+              {/* Quotations temporarily disabled: hide linked quote badge
               {invoice.sourceQuotationNumber && (
                 <p className="mt-0.5 text-xs font-medium text-indigo-700 dark:text-indigo-400">
                   Linked Quote:{' '}
                   <span className="whitespace-nowrap font-mono">{invoice.sourceQuotationNumber}</span>
                 </p>
               )}
+              */}
             </div>
           </div>
 

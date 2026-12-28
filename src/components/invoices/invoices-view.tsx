@@ -135,7 +135,7 @@ export function InvoicesView() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by invoice #, client, linked quote #, or description..."
+              placeholder="Search by invoice #, client, or description..."
               className="pl-9"
               aria-label="Search invoices"
             />
@@ -162,7 +162,7 @@ export function InvoicesView() {
           title="No invoices issued yet."
           description={
             permissions.canManageInvoices
-              ? 'Create an invoice manually or convert an accepted quotation from the Quotations module.'
+              ? 'Create an invoice for an active client to start tracking payments.'
               : 'Invoices generated for your assigned clients will appear here.'
           }
           actionLabel={permissions.canManageInvoices ? 'Create Invoice' : undefined}
@@ -193,7 +193,7 @@ export function InvoicesView() {
               <TableRow>
                 <TableHead>Invoice #</TableHead>
                 <TableHead>Client</TableHead>
-                <TableHead>Linked Quote & Service</TableHead>
+                <TableHead>Service Description</TableHead>
                 <TableHead className="whitespace-nowrap min-w-[140px]">Dates</TableHead>
                 <TableHead className="text-right">Total</TableHead>
                 <TableHead className="text-right">Paid</TableHead>
@@ -219,11 +219,13 @@ export function InvoicesView() {
                     )}
                   </TableCell>
                   <TableCell className="min-w-[180px]">
+                    {/* Quotations temporarily disabled: hide linked quote number
                     {inv.sourceQuotationNumber && (
                       <p className="whitespace-nowrap font-mono text-[11px] sm:text-xs font-medium text-indigo-700 dark:text-indigo-400">
                         {inv.sourceQuotationNumber}
                       </p>
                     )}
+                    */}
                     <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
                       {inv.serviceDescription}
                     </p>

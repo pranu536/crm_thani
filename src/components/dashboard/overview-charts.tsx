@@ -7,28 +7,29 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
+  // Cell, // Quotations chart temporarily disabled
   Legend,
-  Pie,
-  PieChart,
+  // Pie,
+  // PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { BarChart3, Briefcase, DollarSign, PieChart as PieChartIcon, Users } from 'lucide-react';
+import { BarChart3, Briefcase, DollarSign, /* PieChart as PieChartIcon, */ Users } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCRM } from '@/context/crm-context';
 import { formatCurrency } from '@/lib/utils';
 import { useIsClient } from '@/lib/hooks';
 
-const QUOTATION_STATUS_COLORS: Record<string, string> = {
-  Draft: '#64748b',
-  Sent: '#0258B6',
-  Accepted: '#2E8540',
-  Rejected: '#dc2626',
-  Expired: '#D8A84E',
-};
+// Quotations chart temporarily disabled
+// const QUOTATION_STATUS_COLORS: Record<string, string> = {
+//   Draft: '#64748b',
+//   Sent: '#0258B6',
+//   Accepted: '#2E8540',
+//   Rejected: '#dc2626',
+//   Expired: '#D8A84E',
+// };
 
 function ChartSkeleton() {
   return <div className="h-[260px] w-full animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />;
@@ -59,7 +60,7 @@ function formatMonthKey(dateStr: string): string {
 }
 
 export function OverviewCharts() {
-  const { quotations, counsellors, leads, customers, invoices, settings, theme, permissions } =
+  const { /* quotations, */ counsellors, leads, customers, invoices, settings, theme, permissions } =
     useCRM();
   const mounted = useIsClient();
   const currency = settings.general.currency;
@@ -81,23 +82,24 @@ export function OverviewCharts() {
       const month = formatMonthKey(lead.createdDate);
       const existing = map.get(month) ?? { month, leads: 0, converted: 0 };
       existing.leads += 1;
-      if (lead.stage === 'Won' || lead.status === 'Converted') existing.converted += 1;
+      if (lead.stage === 'Converted' || lead.status === 'Converted') existing.converted += 1;
       map.set(month, existing);
     }
     return Array.from(map.values());
   }, [leads]);
 
-  const quotationStatusData = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const qt of quotations) {
-      counts.set(qt.status, (counts.get(qt.status) ?? 0) + 1);
-    }
-    return Array.from(counts.entries()).map(([status, count]) => ({
-      name: status,
-      value: count,
-      color: QUOTATION_STATUS_COLORS[status] ?? '#64748b',
-    }));
-  }, [quotations]);
+  // Quotations chart temporarily disabled
+  // const quotationStatusData = useMemo(() => {
+  //   const counts = new Map<string, number>();
+  //   for (const qt of quotations) {
+  //     counts.set(qt.status, (counts.get(qt.status) ?? 0) + 1);
+  //   }
+  //   return Array.from(counts.entries()).map(([status, count]) => ({
+  //     name: status,
+  //     value: count,
+  //     color: QUOTATION_STATUS_COLORS[status] ?? '#64748b',
+  //   }));
+  // }, [quotations]);
 
   const monthlyRevenueData = useMemo(() => {
     const map = new Map<string, { month: string; revenue: number }>();
@@ -149,7 +151,7 @@ export function OverviewCharts() {
   return (
     <section aria-label="Analytics Charts" className="grid gap-5 lg:grid-cols-2">
       {/* 1. Leads Generated Over Time */}
-      <Card>
+      <Card className="lg:col-span-2">
         <CardHeader>
           <CardTitle>Leads Generated Over Time</CardTitle>
           <CardDescription>Monthly enquiries vs. qualified conversions</CardDescription>
@@ -209,7 +211,7 @@ export function OverviewCharts() {
         </CardContent>
       </Card>
 
-      {/* 2. Quotation Status Distribution */}
+      {/* 2. Quotation Status Distribution (temporarily disabled)
       <Card>
         <CardHeader>
           <CardTitle>Quotation Status Distribution</CardTitle>
@@ -248,6 +250,7 @@ export function OverviewCharts() {
           )}
         </CardContent>
       </Card>
+      */}
 
       {/* 3. Monthly Revenue */}
       <Card>

@@ -51,6 +51,7 @@ import { FormField } from '@/components/shared/form-field';
 import { NoticeBanner } from '@/components/shared/notice-banner';
 import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-editor';
 import { DocumentNumberingCard } from '@/components/settings/document-numbering-card';
+import { ChecklistTemplatesCard } from '@/components/settings/checklist-templates-card';
 import { cn } from '@/lib/utils';
 
 interface ToggleRowProps {
@@ -302,6 +303,13 @@ export function SettingsView() {
                   Document Numbering
                 </TabsTrigger>
                 <TabsTrigger
+                  value="checklists"
+                  className="shrink-0 gap-1.5 px-2.5 py-1.5 text-xs sm:text-[13px] data-[state=active]:text-[#0258B6] dark:data-[state=active]:text-sky-400"
+                >
+                  <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
+                  Document Checklists
+                </TabsTrigger>
+                <TabsTrigger
                   value="security"
                   className="shrink-0 gap-1.5 px-2.5 py-1.5 text-xs sm:text-[13px] data-[state=active]:text-[#0258B6] dark:data-[state=active]:text-sky-400"
                 >
@@ -547,6 +555,7 @@ export function SettingsView() {
                   }))
                 }
               />
+              {/* Quotations temporarily disabled
               <ToggleRow
                 label="Quotation Expiry Alerts"
                 description="Highlight Sent quotations approaching their validity deadline."
@@ -558,6 +567,7 @@ export function SettingsView() {
                   }))
                 }
               />
+              */}
               <ToggleRow
                 label="Invoice Payment Notices"
                 description="Flag newly logged client invoice payments in operational summaries."
@@ -635,7 +645,7 @@ export function SettingsView() {
             <CardHeader>
               <CardTitle>Consultancy Workflow & Service Journey</CardTitle>
               <CardDescription>
-                Configure default immigration service categories, quotation/invoice defaults, and the 7-step client journey reference.
+                Configure default immigration service categories, invoice defaults, and the 7-step client journey reference.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-5">
@@ -662,7 +672,7 @@ export function SettingsView() {
                 }
               />
 
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <FormField label="Default Service Category">
                   <Select
                     value={draft.application.defaultServiceCategory}
@@ -689,6 +699,7 @@ export function SettingsView() {
                   </Select>
                 </FormField>
 
+                {/* Quotations temporarily disabled
                 <FormField label="Quotation Validity (Days)">
                   <Input
                     type="number"
@@ -706,6 +717,7 @@ export function SettingsView() {
                     }
                   />
                 </FormField>
+                */}
 
                 <FormField label="Invoice Due Terms (Days)">
                   <Input
@@ -797,7 +809,7 @@ export function SettingsView() {
                     7-Step Immigration Service Journey (Configurable Reference)
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Customize milestone titles, descriptions, or toggle steps used across client profiles and quotation proposals.
+                    Customize milestone titles, descriptions, or toggle steps used across client profiles.
                   </p>
                 </div>
                 <div className="space-y-2">
@@ -887,7 +899,8 @@ export function SettingsView() {
         {/* Admin Document Numbering */}
         {permissions.canAccessAdminSettings && (
           <TabsContent value="numbering" className="space-y-5">
-            <div className="grid gap-5 xl:grid-cols-2">
+            <div className="grid gap-5 xl:grid-cols-1">
+              {/* Quotations temporarily disabled
               <DocumentNumberingCard
                 title="Quotation Number Configuration"
                 description="Customize automatic quotation numbering format and starting sequence."
@@ -897,6 +910,7 @@ export function SettingsView() {
                 }}
                 onNotice={(msg) => setNotice(msg)}
               />
+              */}
               <DocumentNumberingCard
                 title="Invoice Number Configuration"
                 description="Customize automatic invoice numbering format and starting sequence."
@@ -1099,6 +1113,13 @@ export function SettingsView() {
                 </div>
               </CardContent>
             </Card>
+          </TabsContent>
+        )}
+
+        {/* Document Checklists (Demo Config) */}
+        {permissions.canAccessAdminSettings && (
+          <TabsContent value="checklists">
+            <ChecklistTemplatesCard onNotice={(msg) => setNotice(msg)} />
           </TabsContent>
         )}
 

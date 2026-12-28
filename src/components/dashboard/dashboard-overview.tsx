@@ -9,9 +9,11 @@ import { useCRM } from '@/context/crm-context';
 import { OverviewStats } from '@/components/dashboard/overview-stats';
 import { OverviewCharts } from '@/components/dashboard/overview-charts';
 import { OverviewActivitySections } from '@/components/dashboard/overview-activity-sections';
+import { FollowUpMonitoringSections } from '@/components/dashboard/followup-monitoring-sections';
+import { DocumentMonitoringSections } from '@/components/documents/document-monitoring-sections';
 
 export function DashboardOverview() {
-  const { permissions } = useCRM();
+  const { permissions, session } = useCRM();
 
   return (
     <div className="space-y-5">
@@ -19,8 +21,8 @@ export function DashboardOverview() {
         title="Dashboard"
         description={
           permissions.isCounsellor
-            ? 'Your assigned leads, clients, quotations, invoices, and appointments.'
-            : 'Monitor leads, clients, quotations, invoices, and employee workload.'
+            ? `Signed in as ${session.name} (Employee) — Prioritize Today's Follow-ups and your assigned leads.`
+            : `Signed in as ${session.name} (Admin) — Monitor missed follow-ups, team performance, and CRM operations.`
         }
         actions={
           <>
@@ -44,6 +46,8 @@ export function DashboardOverview() {
         }
       />
 
+      <FollowUpMonitoringSections />
+      <DocumentMonitoringSections compact />
       <OverviewStats />
       <OverviewCharts />
       <OverviewActivitySections />

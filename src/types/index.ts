@@ -1,4 +1,11 @@
-export type LeadStage = 'New' | 'Negotiation' | 'Follow-up' | 'Won' | 'Lost';
+export type LeadStage =
+  | 'New'
+  | 'Contacted'
+  | 'Interested'
+  | 'Documents Pending'
+  | 'Payment Pending'
+  | 'Converted'
+  | 'Lost';
 
 export type LostReason =
   | 'Budget Issues'
@@ -13,6 +20,9 @@ export type LostReason =
 export type LeadStatus =
   | 'New'
   | 'Contacted'
+  | 'Interested'
+  | 'Documents Pending'
+  | 'Payment Pending'
   | 'Qualified'
   | 'Converted'
   | 'Not Interested'
@@ -48,12 +58,24 @@ export type AppointmentStatus =
 export type FollowUpStatus = 'Pending' | 'Completed' | 'Overdue';
 
 export type FollowUpType =
-  | 'Phone Call'
+  | 'Call'
   | 'WhatsApp'
-  | 'Email'
   | 'Meeting'
+  | 'Other'
+  | 'Phone Call'
+  | 'Email'
   | 'Video Meeting'
-  | 'In-Person'
+  | 'In-Person';
+
+export type FollowUpOutcome =
+  | 'Connected / Interested'
+  | 'Callback Requested'
+  | 'Documents Requested'
+  | 'Payment Pending'
+  | 'No Answer'
+  | 'Busy / Call Later'
+  | 'Not Interested'
+  | 'Converted'
   | 'Other';
 
 export type ImmigrationServiceCategory =
@@ -140,6 +162,10 @@ export interface ActivityItem {
   description: string;
   actor: string;
   timestamp: string;
+  createdAt?: string;
+  activityType?: string;
+  previousValue?: string;
+  newValue?: string;
 }
 
 export interface Lead {
@@ -165,9 +191,13 @@ export interface Lead {
   notes: string;
   negotiationNotes?: string;
   createdDate: string;
+  createdAt?: string;
   updatedAt: string;
   lastContactDate?: string;
+  lastFollowUpAt?: string;
+  lastRemark?: string;
   nextFollowUpAt?: string;
+  nextFollowUpTime?: string;
   lostReason?: LostReason;
   lostReasonNotes?: string;
   lostAt?: string;
@@ -226,6 +256,7 @@ export interface Counsellor {
   status: CounsellorStatus;
   avatarInitials: string;
   joinedDate: string;
+  createdAt?: string;
   targetConversions: number;
   account?: CounsellorLoginAccount;
   permissions?: EmployeePermissionMap;
@@ -257,8 +288,14 @@ export interface FollowUp {
   followUpTime?: string;
   type: FollowUpType;
   notes: string;
+  outcome?: string;
+  previousStage?: LeadStage;
+  newStage?: LeadStage;
+  nextFollowUpDate?: string;
+  nextFollowUpTime?: string;
   status: FollowUpStatus;
   completedAt?: string;
+  createdAt?: string;
 }
 
 export interface Quotation {
@@ -451,4 +488,111 @@ export interface AuthSession {
   counsellorId?: string;
   name: string;
   email: string;
+}
+
+export type DocumentTypeOption =
+  | 'Passport'
+  | 'Photo'
+  | 'Education Certificates'
+  | 'Experience Letters'
+  | 'IELTS / PTE Score'
+  | 'Bank Statements'
+  | 'Offer Letter'
+  | 'Visa Copy'
+  | 'Agreement'
+  | 'Payment Receipt'
+  | 'Travel Information'
+  | 'Employment / Education Evidence'
+  | 'Other';
+
+export type DocumentStatus = 'Pending' | 'Received' | 'Verified' | 'Rejected';
+
+export type DocumentScanStatus = 'Awaiting Scan' | 'Demo Scan Passed' | 'Scan Failed';
+
+export type DocumentEntityType = 'lead' | 'customer';
+
+export type DocumentChecklistServiceKey =
+  | 'Work Permit'
+  | 'Visit Visa'
+  | 'Permanent Residency (PR)';
+
+export interface DocumentChecklistTemplateItem {
+  id: string;
+  label: string;
+  documentType: DocumentTypeOption;
+  required: boolean;
+  note?: string;
+}
+
+export interface CRMDocument {
+  id: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+  entityName: string;
+  documentName: string;
+  documentType: DocumentTypeOption;
+  customDocumentName?: string;
+  checklistItemId?: string;
+  isRequired?: boolean;
+  fileName: string;
+  fileFormat: string;
+  fileSizeBytes: number;
+  mimeType: string;
+  objectUrl?: string;
+  isMockDemoFile?: boolean;
+  uploadDate: string;
+  uploadedBy: string;
+  uploadedById: string;
+  requestedDate?: string;
+  status: DocumentStatus;
+  rejectionReason?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  issueDate?: string;
+  expiryDate?: string;
+  scanStatus: DocumentScanStatus;
+  version: number;
+  replacesDocumentId?: string;
+  replacedByDocumentId?: string;
+  isArchivedVersion?: boolean;
+}
+
+export type DocumentActivityAction =
+  | 'Requested'
+  | 'Uploaded'
+  | 'Status Changed'
+  | 'Verified'
+  | 'Rejected'
+  | 'Replaced'
+  | 'Expiry Updated'
+  | 'Downloaded';
+
+export interface DocumentActivityEntry {
+  id: string;
+  documentId: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+  documentName: string;
+  action: DocumentActivityAction;
+  performedBy: string;
+  performedByRole: WorkspaceRole;
+  timestamp: string;
+  details: string;
+  previousValue?: string;
+  newValue?: string;
+}
+
+export interface DocumentDownloadLog {
+  id: string;
+  documentId: string;
+  documentName: string;
+  entityType: DocumentEntityType;
+  entityId: string;
+  clientName: string;
+  downloadedBy: string;
+  downloadedById: string;
+  userRole: WorkspaceRole;
+  downloadDate: string;
+  downloadTime: string;
+  timestamp: string;
 }

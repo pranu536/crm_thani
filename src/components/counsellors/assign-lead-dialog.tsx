@@ -40,7 +40,8 @@ export function AssignLeadDialog({
 
   const availableLeads = leads.filter(
     (l) =>
-      l.stage !== 'Won' &&
+      l.stage !== 'Converted' &&
+      l.stage !== 'Lost' &&
       l.status !== 'Converted' &&
       l.assignedCounsellorId !== counsellor?.id
   );

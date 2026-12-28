@@ -6,7 +6,7 @@ import {
   BellRing,
   CalendarDays,
   CheckCircle2,
-  FileSpreadsheet,
+  // FileSpreadsheet, // Quotations temporarily disabled
   Globe,
   Mail,
   Pencil,
@@ -35,6 +35,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ServiceDetailsSummary } from '@/components/shared/service-specific-fields';
 import { StatusBadge } from '@/components/shared/status-badge';
+import { EntityDocumentsTab } from '@/components/documents/entity-documents-tab';
 
 interface CustomerProfileDialogProps {
   customer: Customer | null;
@@ -52,11 +53,12 @@ export function CustomerProfileDialog({
   const {
     leads,
     counsellors,
-    quotations,
+    // quotations, // Quotations temporarily disabled
     invoices,
     appointments,
     activities,
     followUps,
+    documents,
     settings,
     permissions,
     currentCounsellor,
@@ -90,11 +92,12 @@ export function CustomerProfileDialog({
     ? leads.find((l) => l.id === customer.sourceLeadId)
     : undefined;
 
-  const customerQuotations = quotations.filter(
-    (q) =>
-      (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
-      (customer.sourceLeadId && q.subjectType === 'Lead' && q.subjectId === customer.sourceLeadId)
-  );
+  // Quotations temporarily disabled
+  // const customerQuotations = quotations.filter(
+  //   (q) =>
+  //     (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
+  //     (customer.sourceLeadId && q.subjectType === 'Lead' && q.subjectId === customer.sourceLeadId)
+  // );
   const customerInvoices = invoices.filter((inv) => inv.customerId === customer.id);
   const customerAppointments = appointments.filter((a) => a.customerId === customer.id);
   const customerFollowUps = followUps.filter(
@@ -105,7 +108,7 @@ export function CustomerProfileDialog({
   const customerActivities = activities.filter(
     (act) =>
       act.entityId === customer.id ||
-      customerQuotations.some((q) => q.id === act.entityId) ||
+      // customerQuotations.some((q) => q.id === act.entityId) ||
       customerInvoices.some((inv) => inv.id === act.entityId) ||
       customerAppointments.some((ap) => ap.id === act.entityId)
   );
@@ -113,6 +116,9 @@ export function CustomerProfileDialog({
   const totalPaid = customerInvoices.reduce((s, inv) => s + inv.amountPaid, 0);
   const totalInvoiced = customerInvoices.reduce((s, inv) => s + inv.totalAmount, 0);
   const openFollowUpCount = customerFollowUps.filter((f) => f.status !== 'Completed').length;
+  const customerDocCount = documents.filter(
+    (d) => !d.isArchivedVersion && d.entityType === 'customer' && d.entityId === customer.id
+  ).length;
 
   const enabledSteps = settings.immigrationJourney.filter((s) => s.enabled);
   const currentStepTitle = customer.journeyStep ?? enabledSteps[0]?.title ?? '';
@@ -150,9 +156,9 @@ export function CustomerProfileDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-[820px] max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex flex-wrap items-start justify-between gap-3 pr-6">
+      <DialogContent className="sm:max-w-[920px] max-h-[90vh] overflow-y-auto overflow-x-hidden">
+        <DialogHeader className="pr-8">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 <DialogTitle className="text-xl">{customer.fullName}</DialogTitle>
@@ -173,13 +179,16 @@ export function CustomerProfileDialog({
           </div>
         </DialogHeader>
 
-        <Tabs defaultValue="overview" className="w-full">
+        <Tabs defaultValue="overview" className="w-full min-w-0">
           <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1">
             <TabsTrigger value="overview">Overview</TabsTrigger>
             <TabsTrigger value="personal">Client Details</TabsTrigger>
+            <TabsTrigger value="documents">Documents ({customerDocCount})</TabsTrigger>
+            {/* Quotations temporarily disabled
             <TabsTrigger value="quotations">
               Quotations ({customerQuotations.length})
             </TabsTrigger>
+            */}
             <TabsTrigger value="invoices">Invoices ({customerInvoices.length})</TabsTrigger>
             <TabsTrigger value="followups">Follow-ups ({customerFollowUps.length})</TabsTrigger>
             <TabsTrigger value="appointments">
@@ -190,7 +199,8 @@ export function CustomerProfileDialog({
 
           {/* 1. Overview */}
           <TabsContent value="overview" className="space-y-4">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {/* Quotations temporarily disabled
               <Card>
                 <CardContent className="p-3.5">
                   <p className="text-xs text-slate-500">Quotations</p>
@@ -199,6 +209,7 @@ export function CustomerProfileDialog({
                   </p>
                 </CardContent>
               </Card>
+              */}
               <Card>
                 <CardContent className="p-3.5">
                   <p className="text-xs text-slate-500">Paid / Invoiced</p>
@@ -364,7 +375,7 @@ export function CustomerProfileDialog({
             />
           </TabsContent>
 
-          {/* 3. Quotations */}
+          {/* 3. Quotations (temporarily disabled)
           <TabsContent value="quotations" className="space-y-2.5">
             <div className="flex justify-end">
               <Button size="sm" variant="outline" asChild>
@@ -400,6 +411,7 @@ export function CustomerProfileDialog({
               ))
             )}
           </TabsContent>
+          */}
 
           {/* 4. Invoices */}
           <TabsContent value="invoices" className="space-y-2.5">
@@ -678,6 +690,16 @@ export function CustomerProfileDialog({
                 ))}
               </div>
             )}
+          </TabsContent>
+
+          <TabsContent value="documents" className="min-w-0">
+            <EntityDocumentsTab
+              entityType="customer"
+              entityId={customer.id}
+              entityName={customer.fullName}
+              visaCategory={customer.visaCategory}
+              serviceCategory={customer.serviceCategory}
+            />
           </TabsContent>
         </Tabs>
 

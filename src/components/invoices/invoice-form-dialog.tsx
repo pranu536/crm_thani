@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -53,8 +53,8 @@ export function InvoiceFormDialog({
 }: InvoiceFormDialogProps) {
   const {
     customers,
-    quotations,
-    invoices,
+    // quotations, // Quotations temporarily disabled
+    // invoices,
     settings,
     permissions,
     documentNumbering,
@@ -87,7 +87,7 @@ export function InvoiceFormDialog({
   });
 
   const watchedCustomerId = useWatch({ control, name: 'customerId' });
-  const watchedQuotationId = useWatch({ control, name: 'sourceQuotationId' });
+  // const watchedQuotationId = useWatch({ control, name: 'sourceQuotationId' }); // Quotations temporarily disabled
   const watchedInvoiceDate = useWatch({ control, name: 'invoiceDate' });
 
   useEffect(() => {
@@ -129,46 +129,30 @@ export function InvoiceFormDialog({
     }
   }, [open, editingInvoice, settings.application, reset]);
 
-  const linkableQuotations = useMemo(() => {
-    return quotations.filter((q) => {
-      if (editingInvoice?.sourceQuotationId === q.id) return true;
-      const alreadyUsed = invoices.some(
-        (inv) => inv.sourceQuotationId === q.id && inv.id !== editingInvoice?.id
-      );
-      return !alreadyUsed && (q.status === 'Accepted' || q.status === 'Sent');
-    });
-  }, [quotations, invoices, editingInvoice]);
-
-  const handleQuotationSelect = (quotationId: string) => {
-    setValue('sourceQuotationId', quotationId);
-    if (!quotationId || isEditing) return;
-    const qt = quotations.find((q) => q.id === quotationId);
-    if (!qt) return;
-    setValue('serviceCategory', qt.serviceCategory);
-    setValue(
-      'serviceDescription',
-      `${qt.serviceCategory} — ${qt.visaCategory} (${qt.destinationCountry}): ${qt.serviceDescription}`
-    );
-    setValue('totalAmount', qt.totalAmount);
-    if (qt.subjectType === 'Customer') {
-      setValue('customerId', qt.subjectId, { shouldValidate: true });
-    }
-  };
+  // Quotations temporarily disabled
+  // const linkableQuotations = useMemo(() => {
+  //   return quotations.filter((q) => {
+  //     if (editingInvoice?.sourceQuotationId === q.id) return true;
+  //     const alreadyUsed = invoices.some(
+  //       (inv) => inv.sourceQuotationId === q.id && inv.id !== editingInvoice?.id
+  //     );
+  //     return !alreadyUsed && (q.status === 'Accepted' || q.status === 'Sent');
+  //   });
+  // }, [quotations, invoices, editingInvoice]);
+  //
+  // const handleQuotationSelect = (quotationId: string) => { ... };
 
   const onSubmit = async (values: InvoiceFormValues) => {
     const customer = customers.find((c) => c.id === values.customerId);
-    const quotation = values.sourceQuotationId
-      ? quotations.find((q) => q.id === values.sourceQuotationId)
-      : undefined;
-
+    // Preserve existing linked quotation reference only when editing prior records; hide quotation selection in UI
     const payload = {
       invoiceNumber: values.invoiceNumber?.trim() || undefined,
       customerId: values.customerId,
       customerName: customer?.fullName ?? editingInvoice?.customerName ?? 'Customer',
       customerEmail: customer?.email ?? editingInvoice?.customerEmail,
       customerPhone: customer?.phone ?? editingInvoice?.customerPhone,
-      sourceQuotationId: quotation?.id || undefined,
-      sourceQuotationNumber: quotation?.quotationNumber || undefined,
+      sourceQuotationId: editingInvoice?.sourceQuotationId || undefined,
+      sourceQuotationNumber: editingInvoice?.sourceQuotationNumber || undefined,
       serviceCategory: values.serviceCategory as ImmigrationServiceCategory,
       serviceDescription: values.serviceDescription.trim(),
       invoiceDate: values.invoiceDate,
@@ -195,7 +179,7 @@ export function InvoiceFormDialog({
             {isEditing ? `Edit Invoice · ${editingInvoice?.invoiceNumber}` : 'Create Invoice'}
           </DialogTitle>
           <DialogDescription>
-            Issue an invoice to an existing client, optionally linked to an approved quotation.
+            Issue an invoice to an existing client.
           </DialogDescription>
         </DialogHeader>
 
@@ -226,6 +210,7 @@ export function InvoiceFormDialog({
               )}
             </FormField>
 
+            {/* Linked Quotation temporarily disabled
             <FormField label="Linked Quotation (Optional)">
               <select
                 value={watchedQuotationId}
@@ -240,6 +225,7 @@ export function InvoiceFormDialog({
                 ))}
               </select>
             </FormField>
+            */}
 
             <FormField label="Service Category" required error={errors.serviceCategory?.message}>
               <select {...register('serviceCategory')} className={selectClasses}>

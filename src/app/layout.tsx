@@ -22,7 +22,7 @@ const manrope = Manrope({
 export const metadata: Metadata = {
   title: 'Thani Immigrations | CRM Operations & Consultancy Platform',
   description:
-    'Internal CRM dashboard for Thani Visas and Immigrations Services Pvt Ltd — managing enquiries, clients, employees, service pathways, quotations, invoices, and appointments.',
+    'Internal CRM dashboard for Thani Visas and Immigrations Services Pvt Ltd — managing enquiries, clients, employees, service pathways, invoices, and appointments.',
   icons: {
     icon: [
       { url: '/favicon.ico' },

@@ -20,6 +20,7 @@ interface LeadKanbanBoardProps {
   onMoveStage: (lead: Lead, stage: LeadStage) => void;
   onRequestWon: (lead: Lead) => void;
   onRequestLost: (lead: Lead) => void;
+  onRequestReassign?: (lead: Lead) => void;
   onDelete: (lead: Lead) => void;
   onBlockedMove: (message: string) => void;
 }
@@ -40,6 +41,7 @@ export function LeadKanbanBoard({
   onMoveStage,
   onRequestWon,
   onRequestLost,
+  onRequestReassign,
   onDelete,
   onBlockedMove,
 }: LeadKanbanBoardProps) {
@@ -78,10 +80,6 @@ export function LeadKanbanBoard({
         onBlockedMove(
           `"${lead.fullName}" is in ${stageLabel(lead.stage)}, which is a final stage.`
         );
-      } else if (targetStage === 'Won' || targetStage === 'Lost') {
-        onBlockedMove(
-          `Leads in ${stageLabel(lead.stage)} must reach Negotiation before moving to ${stageLabel(targetStage)}.`
-        );
       } else {
         onBlockedMove(
           `Invalid stage transition from ${stageLabel(lead.stage)} to ${stageLabel(targetStage)}.`
@@ -90,13 +88,20 @@ export function LeadKanbanBoard({
       return;
     }
 
-    if (targetStage === 'Won') {
-      onRequestWon(lead);
+    if (targetStage === 'Lost') {
+      onRequestLost(lead);
       return;
     }
 
-    if (targetStage === 'Lost') {
-      onRequestLost(lead);
+    if (!lead.assignedCounsellorId || !lead.nextFollowUpAt || !lead.nextFollowUpTime) {
+      onBlockedMove(
+        `Cannot move "${lead.fullName}" to ${stageLabel(targetStage)}: Assigned Employee, Next Follow-up Date, and Next Follow-up Time are required before changing stages.`
+      );
+      return;
+    }
+
+    if (targetStage === 'Converted') {
+      onRequestWon(lead);
       return;
     }
 
@@ -188,7 +193,7 @@ export function LeadKanbanBoard({
               )}
               {isHovered && isDragging && !isValidTarget && !isSameColumn && (
                 <div className="rounded-lg border border-dashed border-rose-300 bg-rose-50/90 px-3 py-2 text-center text-xs font-medium text-rose-700 dark:border-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
-                  Reach Negotiation before moving to {col.title}
+                  Final stage leads cannot be moved to {col.title}
                 </div>
               )}
               {colLeads.length === 0 ? (
@@ -234,6 +239,7 @@ export function LeadKanbanBoard({
                       onMoveStage={onMoveStage}
                       onRequestWon={onRequestWon}
                       onRequestLost={onRequestLost}
+                      onRequestReassign={onRequestReassign}
                       onDelete={onDelete}
                     />
                   );

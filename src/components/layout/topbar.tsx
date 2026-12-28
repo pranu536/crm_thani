@@ -9,7 +9,7 @@ import {
   CalendarPlus,
   Check,
   ChevronRight,
-  FileSpreadsheet,
+  // FileSpreadsheet, // Quotations temporarily disabled
   LogOut,
   Menu,
   Moon,
@@ -24,6 +24,10 @@ import {
   Users,
 } from 'lucide-react';
 import { APP_BRAND, NAV_ITEMS } from '@/lib/constants';
+import {
+  buildFollowUpNotifications,
+  computeLeadFollowUpItems,
+} from '@/lib/followup-analytics';
 import { useIsClient } from '@/lib/hooks';
 import { useCRM } from '@/context/crm-context';
 import { Button } from '@/components/ui/button';
@@ -54,7 +58,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
   const {
     leads,
     customers,
-    quotations,
+    // quotations, // Quotations temporarily disabled
     invoices,
     followUps,
     settings,
@@ -84,12 +88,24 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     return NAV_ITEMS.find((item) => item.href !== '/' && pathname.startsWith(item.href)) ?? NAV_ITEMS[0];
   }, [pathname]);
 
-  const overdueFollowUps = useMemo(
-    () => followUps.filter((f) => f.status === 'Overdue'),
+  const followUpAlerts = useMemo(() => {
+    const now = isClient ? new Date() : new Date('2026-12-01T10:00:00');
+    const items = computeLeadFollowUpItems(leads, followUps, () => 'Employee', now);
+    const enriched = items.map((i) => ({
+      ...i,
+      employeeName:
+        followUps.find((f) => f.leadId === i.lead.id)?.assignedCounsellorName ||
+        'Assigned Employee',
+    }));
+    return buildFollowUpNotifications(enriched);
+  }, [leads, followUps, isClient]);
+
+  const overdueClientFollowUps = useMemo(
+    () => followUps.filter((f) => f.subjectType === 'Customer' && f.status === 'Overdue'),
     [followUps]
   );
 
-  const notificationCount = overdueFollowUps.length;
+  const notificationCount = followUpAlerts.length + overdueClientFollowUps.length;
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -129,22 +145,23 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           }))
       : [];
 
-    const quotationHits = permissions.canView('quotations')
-      ? quotations
-          .filter(
-            (qt) =>
-              qt.quotationNumber.toLowerCase().includes(q) ||
-              qt.subjectName.toLowerCase().includes(q)
-          )
-          .slice(0, 2)
-          .map((qt) => ({
-            id: qt.id,
-            label: qt.quotationNumber,
-            meta: `Quotation · ${qt.subjectName}`,
-            status: qt.status,
-            href: '/quotations',
-          }))
-      : [];
+    // Quotations temporarily disabled from global search
+    // const quotationHits = permissions.canView('quotations')
+    //   ? quotations
+    //       .filter(
+    //         (qt) =>
+    //           qt.quotationNumber.toLowerCase().includes(q) ||
+    //           qt.subjectName.toLowerCase().includes(q)
+    //       )
+    //       .slice(0, 2)
+    //       .map((qt) => ({
+    //         id: qt.id,
+    //         label: qt.quotationNumber,
+    //         meta: `Quotation · ${qt.subjectName}`,
+    //         status: qt.status,
+    //         href: '/quotations',
+    //       }))
+    //   : [];
 
     const invoiceHits = permissions.canView('invoices')
       ? invoices
@@ -163,8 +180,8 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           }))
       : [];
 
-    return [...leadHits, ...customerHits, ...quotationHits, ...invoiceHits].slice(0, 6);
-  }, [searchQuery, leads, customers, quotations, invoices, permissions]);
+    return [...leadHits, ...customerHits, ...invoiceHits].slice(0, 6);
+  }, [searchQuery, leads, customers, invoices, permissions]);
 
   return (
     <header className="shrink-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm px-4 sm:px-6 dark:border-slate-800 dark:bg-slate-900/95 print:hidden">
@@ -202,7 +219,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           onChange={(e) => setSearchQuery(e.target.value)}
           onFocus={() => setSearchFocused(true)}
           onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
-          placeholder="Search leads, clients, quotes, invoices..."
+          placeholder="Search leads, clients, invoices..."
           aria-label="Global search"
           className="pl-9 rounded-xl bg-slate-50/90 border-slate-200/80 hover:bg-slate-100/70 focus:bg-white dark:bg-slate-800/80 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus:bg-slate-900"
         />
@@ -256,7 +273,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
         {/* Quick Action Dropdown */}
         {(permissions.canCreate('leads') ||
           permissions.canCreate('clients') ||
-          permissions.canCreate('quotations') ||
+          // permissions.canCreate('quotations') || // Quotations temporarily disabled
           permissions.canCreate('invoices') ||
           permissions.canManageCounsellors ||
           permissions.canCreate('appointments')) && (
@@ -286,6 +303,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
                   </Link>
                 </DropdownMenuItem>
               )}
+              {/* Quotations temporarily disabled
               {permissions.canCreate('quotations') && (
                 <DropdownMenuItem asChild>
                   <Link href="/quotations">
@@ -294,6 +312,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
                   </Link>
                 </DropdownMenuItem>
               )}
+              */}
               {permissions.canCreate('invoices') && (
                 <DropdownMenuItem asChild>
                   <Link href="/invoices">
@@ -405,18 +424,27 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             <DropdownMenuSeparator />
             {notificationCount === 0 ? (
               <div className="px-3 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
-                No notifications yet.
+                No missed follow-ups right now.
               </div>
             ) : (
               <>
-                {overdueFollowUps.map((fu) => (
-                  <DropdownMenuItem key={fu.id} asChild>
-                    <Link
-                      href={fu.subjectType === 'Customer' ? '/clients' : '/leads'}
-                      className="flex flex-col items-start gap-0.5"
-                    >
+                {followUpAlerts.slice(0, 6).map((alert) => (
+                  <DropdownMenuItem key={alert.id} asChild>
+                    <Link href="/leads" className="flex flex-col items-start gap-0.5">
                       <span className="text-xs font-medium text-rose-700 dark:text-rose-400">
-                        Overdue Follow-up: {fu.subjectName}
+                        {alert.title}
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                        {alert.message}
+                      </span>
+                    </Link>
+                  </DropdownMenuItem>
+                ))}
+                {overdueClientFollowUps.slice(0, 3).map((fu) => (
+                  <DropdownMenuItem key={fu.id} asChild>
+                    <Link href="/clients" className="flex flex-col items-start gap-0.5">
+                      <span className="text-xs font-medium text-rose-700 dark:text-rose-400">
+                        Overdue Client Follow-up: {fu.subjectName}
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
                         {fu.notes}

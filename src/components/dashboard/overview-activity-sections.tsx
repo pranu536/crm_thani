@@ -7,17 +7,17 @@ import {
   BellRing,
   CalendarDays,
   Clock,
-  FileSpreadsheet,
+  // FileSpreadsheet, // Quotations temporarily disabled
   UserPlus,
 } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { useCRM } from '@/context/crm-context';
-import { formatCurrency, formatDate } from '@/lib/utils';
+import { formatDate } from '@/lib/utils';
 
 export function OverviewActivitySections() {
-  const { leads, activities, appointments, followUps, quotations, settings, getCounsellorName } =
+  const { leads, activities, appointments, followUps, /* quotations, settings, */ getCounsellorName } =
     useCRM();
 
   const recentLeads = leads.slice(0, 5);
@@ -28,8 +28,9 @@ export function OverviewActivitySections() {
   const pendingFollowUps = followUps
     .filter((f) => f.status === 'Pending' || f.status === 'Overdue')
     .slice(0, 4);
-  const recentQuotations = quotations.slice(0, 5);
-  const currency = settings.general.currency;
+  // Quotations temporarily disabled
+  // const recentQuotations = quotations.slice(0, 5);
+  // const currency = settings.general.currency;
 
   return (
     <div className="space-y-5">
@@ -133,8 +134,8 @@ export function OverviewActivitySections() {
         </Card>
       </div>
 
-      {/* Row 2: Upcoming Appointments, Pending Follow-ups, Recent Application Updates */}
-      <div className="grid gap-5 lg:grid-cols-3">
+      {/* Row 2: Upcoming Appointments & Pending Follow-ups */}
+      <div className="grid gap-5 lg:grid-cols-2">
         {/* Upcoming Appointments */}
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0">
@@ -226,7 +227,7 @@ export function OverviewActivitySections() {
           </CardContent>
         </Card>
 
-        {/* Recent Quotations */}
+        {/* Recent Quotations (temporarily disabled)
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0">
             <div>
@@ -276,6 +277,7 @@ export function OverviewActivitySections() {
             )}
           </CardContent>
         </Card>
+        */}
       </div>
     </div>
   );

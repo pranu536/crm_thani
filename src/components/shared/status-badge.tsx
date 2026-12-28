@@ -8,7 +8,6 @@ interface StatusBadgeProps {
 }
 
 const DOT_MAP: Record<string, string> = {
-  Won: 'bg-emerald-500',
   Converted: 'bg-emerald-500',
   Completed: 'bg-emerald-500',
   Accepted: 'bg-emerald-500',
@@ -19,8 +18,10 @@ const DOT_MAP: Record<string, string> = {
   Sent: 'bg-blue-500',
   Scheduled: 'bg-blue-500',
   Contacted: 'bg-sky-500',
-  Negotiation: 'bg-indigo-500',
-  'Follow-up': 'bg-amber-500',
+  Interested: 'bg-indigo-500',
+  'Documents Pending': 'bg-amber-500',
+  'Payment Pending': 'bg-orange-500',
+  'Due Today': 'bg-orange-500',
   Pending: 'bg-amber-500',
   'On Hold': 'bg-amber-500',
   'On Leave': 'bg-amber-500',
@@ -38,7 +39,7 @@ export function StatusBadge({ status, className }: StatusBadgeProps) {
     STATUS_BADGE_MAP[status] ?? 'bg-slate-100 text-slate-700 border-slate-200';
   const dotClass = DOT_MAP[status] ?? 'bg-slate-400';
 
-  const displayLabel = status === 'Won' ? 'Confirm' : status === 'Lost' ? 'Reject' : status;
+  const displayLabel = status;
 
   return (
     <span

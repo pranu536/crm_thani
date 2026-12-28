@@ -1,6 +1,8 @@
-import React from 'react';
-import { QuotationsView } from '@/components/quotations/quotations-view';
+import { redirect } from 'next/navigation';
+// Temporarily disabled Quotations page (component preserved at @/components/quotations/quotations-view)
+// import { QuotationsView } from '@/components/quotations/quotations-view';
 
 export default function QuotationsPage() {
-  return <QuotationsView />;
+  redirect('/');
+  // return <QuotationsView />;
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import {
   Dialog,
@@ -20,7 +20,7 @@ interface ConfirmDialogProps {
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: 'destructive' | 'default';
-  onConfirm: () => void;
+  onConfirm: () => void | Promise<void>;
 }
 
 export function ConfirmDialog({
@@ -33,8 +33,26 @@ export function ConfirmDialog({
   variant = 'destructive',
   onConfirm,
 }: ConfirmDialogProps) {
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (isProcessing) return;
+    onOpenChange(nextOpen);
+  };
+
+  const handleConfirmClick = async () => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    try {
+      await Promise.resolve(onConfirm());
+      onOpenChange(false);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
           <div className="flex items-start gap-3.5">
@@ -50,17 +68,21 @@ export function ConfirmDialog({
           </div>
         </DialogHeader>
         <DialogFooter className="mt-2 border-t border-slate-100 dark:border-slate-800 pt-4">
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={isProcessing}
+            onClick={() => handleOpenChange(false)}
+          >
             {cancelLabel}
           </Button>
           <Button
+            type="button"
             variant={variant}
-            onClick={() => {
-              onConfirm();
-              onOpenChange(false);
-            }}
+            disabled={isProcessing}
+            onClick={handleConfirmClick}
           >
-            {confirmLabel}
+            {isProcessing ? 'Processing...' : confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -56,7 +56,7 @@ type SortOrder = 'asc' | 'desc';
 const PAGE_SIZE = 6;
 
 export function CustomersView() {
-  const { customers, counsellors, quotations, permissions, deleteCustomer, getCounsellorName } =
+  const { customers, counsellors, /* quotations, */ permissions, deleteCustomer, getCounsellorName } =
     useCRM();
 
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
@@ -338,13 +338,14 @@ export function CustomersView() {
               {viewMode === 'cards' ? (
                 <div className="grid gap-4 p-4 sm:grid-cols-2 xl:grid-cols-3">
                   {paginatedCustomers.map((customer) => {
-                    const quoteCount = quotations.filter(
-                      (q) =>
-                        (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
-                        (customer.sourceLeadId &&
-                          q.subjectType === 'Lead' &&
-                          q.subjectId === customer.sourceLeadId)
-                    ).length;
+                    // Quotations temporarily disabled
+                    // const quoteCount = quotations.filter(
+                    //   (q) =>
+                    //     (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
+                    //     (customer.sourceLeadId &&
+                    //       q.subjectType === 'Lead' &&
+                    //       q.subjectId === customer.sourceLeadId)
+                    // ).length;
                     return (
                       <div
                         key={customer.id}
@@ -390,9 +391,11 @@ export function CustomersView() {
                               <span className="font-semibold text-slate-800 dark:text-slate-200">
                                 {customer.interestedDestination}
                               </span>
+                              {/* Quotations temporarily disabled
                               <span className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {quoteCount} quotes
                               </span>
+                              */}
                             </div>
                             <p className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
                               {customer.serviceCategory ? `${customer.serviceCategory} · ` : ''}
@@ -486,7 +489,7 @@ export function CustomersView() {
                       </button>
                     </TableHead>
                     <TableHead>Employee</TableHead>
-                    <TableHead>Quotes</TableHead>
+                    {/* <TableHead>Quotes</TableHead> */}
                     <TableHead>
                       <button
                         type="button"
@@ -501,13 +504,14 @@ export function CustomersView() {
                 </TableHeader>
                 <TableBody>
                   {paginatedCustomers.map((customer) => {
-                    const quoteCount = quotations.filter(
-                      (q) =>
-                        (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
-                        (customer.sourceLeadId &&
-                          q.subjectType === 'Lead' &&
-                          q.subjectId === customer.sourceLeadId)
-                    ).length;
+                    // Quotations temporarily disabled
+                    // const quoteCount = quotations.filter(
+                    //   (q) =>
+                    //     (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
+                    //     (customer.sourceLeadId &&
+                    //       q.subjectType === 'Lead' &&
+                    //       q.subjectId === customer.sourceLeadId)
+                    // ).length;
                     return (
                       <TableRow key={customer.id}>
                         <TableCell className="font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
@@ -550,9 +554,11 @@ export function CustomersView() {
                         <TableCell className="text-xs text-slate-700 dark:text-slate-300">
                           {getCounsellorName(customer.assignedCounsellorId)}
                         </TableCell>
+                        {/* Quotations temporarily disabled
                         <TableCell className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                           {quoteCount}
                         </TableCell>
+                        */}
                         <TableCell>
                           <StatusBadge status={customer.status} />
                         </TableCell>

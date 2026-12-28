@@ -70,14 +70,15 @@ export const CRM_MODULE_REGISTRY: readonly CrmModuleDefinition[] = [
     adminOnly: true,
     routeAliases: ['/counsellors'],
   },
-  {
-    key: 'quotations',
-    label: 'Quotations',
-    description: 'Create and update service fee proposals for assigned leads and clients.',
-    href: '/quotations',
-    icon: 'FileSpreadsheet',
-    allowedActions: ['view', 'create', 'edit', 'delete'],
-  },
+  // Temporarily disabled Quotations module registration
+  // {
+  //   key: 'quotations',
+  //   label: 'Quotations',
+  //   description: 'Create and update service fee proposals for assigned leads and clients.',
+  //   href: '/quotations',
+  //   icon: 'FileSpreadsheet',
+  //   allowedActions: ['view', 'create', 'edit', 'delete'],
+  // },
   {
     key: 'invoices',
     label: 'Invoices',

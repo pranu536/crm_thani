@@ -7,11 +7,19 @@ import type {
   Appointment,
   AuthSession,
   Counsellor,
+  CRMDocument,
   Customer,
+  DocumentActivityEntry,
+  DocumentChecklistServiceKey,
+  DocumentChecklistTemplateItem,
+  DocumentDownloadLog,
+  DocumentEntityType,
   DocumentNumberType,
   DocumentNumberingConfig,
+  DocumentTypeOption,
   EmployeePermissionMap,
   FollowUp,
+  FollowUpType,
   GlobalModuleAvailability,
   Invoice,
   InvoicePaymentRecord,
@@ -35,6 +43,22 @@ import {
   mapDocumentNumberingRow,
   type DbDocumentNumberingRow,
 } from '@/lib/document-numbering';
+import {
+  findDuplicateFollowUpActivity,
+  findDuplicateLeadByPhone,
+  isValidPhoneNumber,
+  normalizePhoneNumber,
+} from '@/lib/followup-analytics';
+import {
+  DEFAULT_DOCUMENT_CHECKLIST_TEMPLATES,
+  buildDemoDocumentsForCRM,
+  canAccessDocumentEntity,
+  cloneChecklistTemplates,
+  detectFileFormat,
+  formatFileSize,
+  simulateDemoScan,
+  validateSelectedFiles,
+} from '@/lib/document-management';
 import { createClient } from '@/lib/supabase/client';
 import {
   mapActivity,
@@ -98,6 +122,20 @@ interface CRMContextValue {
   updateLead: (id: string, input: Partial<Lead>) => Promise<void>;
   moveLeadStage: (id: string, stage: LeadStage) => Promise<void>;
   markLeadAsLost: (id: string, reason: LostReason, explanation?: string) => Promise<void>;
+  reassignLeadWithReason: (leadId: string, newCounsellorId: string, reason: string) => Promise<void>;
+  recordLeadFollowUpActivity: (input: {
+    leadId: string;
+    activityDate: string;
+    activityTime: string;
+    type: FollowUpType;
+    remarks: string;
+    outcome: string;
+    newStage: LeadStage;
+    nextFollowUpDate?: string;
+    nextFollowUpTime?: string;
+    lostReason?: LostReason;
+    lostNotes?: string;
+  }) => Promise<FollowUp>;
   deleteLead: (id: string) => Promise<void>;
   findMatchingCustomerForLead: (lead: Lead) => Customer | null;
   convertLeadToCustomer: (
@@ -184,6 +222,43 @@ interface CRMContextValue {
   hasLegacyLocalData: boolean;
   importLegacyLocalData: () => Promise<{ ok: boolean; error?: string; summary?: string }>;
   dismissLegacyLocalData: () => void;
+  documents: CRMDocument[];
+  documentActivityLogs: DocumentActivityEntry[];
+  documentDownloadLogs: DocumentDownloadLog[];
+  checklistTemplates: Record<DocumentChecklistServiceKey, DocumentChecklistTemplateItem[]>;
+  uploadDocuments: (input: {
+    entityType: DocumentEntityType;
+    entityId: string;
+    files: File[];
+    documentType: DocumentTypeOption;
+    customDocumentName?: string;
+    checklistItemId?: string;
+    isRequired?: boolean;
+    issueDate?: string;
+    expiryDate?: string;
+    replacesDocumentId?: string;
+  }) => Promise<{ uploaded: CRMDocument[]; errors: string[] }>;
+  requestDocument: (input: {
+    entityType: DocumentEntityType;
+    entityId: string;
+    documentType: DocumentTypeOption;
+    documentName: string;
+    checklistItemId?: string;
+    isRequired?: boolean;
+  }) => Promise<CRMDocument>;
+  verifyDocument: (documentId: string) => Promise<void>;
+  rejectDocument: (documentId: string, reason: string) => Promise<void>;
+  updateDocumentExpiry: (
+    documentId: string,
+    issueDate?: string,
+    expiryDate?: string
+  ) => Promise<void>;
+  recordDocumentDownload: (documentId: string) => Promise<void>;
+  updateChecklistTemplate: (
+    serviceKey: DocumentChecklistServiceKey,
+    items: DocumentChecklistTemplateItem[]
+  ) => void;
+  resetChecklistTemplates: () => void;
 }
 
 const UNAUTH_SESSION: AuthSession = {
@@ -221,13 +296,17 @@ function computeInvoiceStatus(
 
 function defaultStatusForStage(stage: LeadStage): LeadStatus {
   switch (stage) {
-    case 'Won':
+    case 'Converted':
       return 'Converted';
     case 'Lost':
       return 'Lost';
-    case 'Negotiation':
-      return 'Qualified';
-    case 'Follow-up':
+    case 'Payment Pending':
+      return 'Payment Pending';
+    case 'Documents Pending':
+      return 'Documents Pending';
+    case 'Interested':
+      return 'Interested';
+    case 'Contacted':
       return 'Contacted';
     case 'New':
     default:
@@ -266,6 +345,17 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   >(() => DEFAULT_DOCUMENT_NUMBERING);
   const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
 
+  // Frontend-only local demo state for Document Management System (zero Supabase/database persistence)
+  const [documents, setDocuments] = useState<CRMDocument[]>([]);
+  const [documentActivityLogs, setDocumentActivityLogs] = useState<DocumentActivityEntry[]>([]);
+  const [documentDownloadLogs, setDocumentDownloadLogs] = useState<DocumentDownloadLog[]>([]);
+  const [checklistTemplates, setChecklistTemplates] = useState<
+    Record<DocumentChecklistServiceKey, DocumentChecklistTemplateItem[]>
+  >(() => cloneChecklistTemplates(DEFAULT_DOCUMENT_CHECKLIST_TEMPLATES));
+  const docsSeededRef = useRef(false);
+  const createdObjectUrlsRef = useRef<Set<string>>(new Set());
+  const inFlightFollowUpKeysRef = useRef<Set<string>>(new Set());
+
   const permissions = useMemo(() => {
     const activeEmployeePerms = session.counsellorId
       ? employeePermissionsByCounsellor[session.counsellorId]
@@ -302,6 +392,14 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setEmployeePermissionsByCounsellor({});
     setDocumentNumbering(DEFAULT_DOCUMENT_NUMBERING);
     setHasLegacyLocalData(false);
+    for (const url of createdObjectUrlsRef.current) {
+      URL.revokeObjectURL(url);
+    }
+    createdObjectUrlsRef.current.clear();
+    docsSeededRef.current = false;
+    setDocuments([]);
+    setDocumentActivityLogs([]);
+    setDocumentDownloadLogs([]);
   }, []);
 
   const loadWorkspaceData = useCallback(
@@ -491,6 +589,19 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         setThemeState(nextTheme);
         applyThemeDOM(nextTheme);
 
+        if (!docsSeededRef.current && (mappedClients.length > 0 || mappedLeads.length > 0)) {
+          const seeded = buildDemoDocumentsForCRM(
+            mappedClients,
+            mappedLeads,
+            mappedCounsellors,
+            new Date()
+          );
+          setDocuments(seeded.documents);
+          setDocumentActivityLogs(seeded.activityLogs);
+          setDocumentDownloadLogs(seeded.downloadLogs);
+          docsSeededRef.current = true;
+        }
+
         setSession({
           authenticated: true,
           role: resolvedRole,
@@ -592,6 +703,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       clientId?: string;
       title: string;
       description: string;
+      activityType?: string;
+      previousValue?: string;
+      newValue?: string;
     }) => {
       if (!session.authenticated) return;
       await supabase.from('activity_logs').insert({
@@ -603,6 +717,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         description: params.description,
         actor_id: session.userId,
         actor_name: session.name || session.email || 'User',
+        activity_type: params.activityType ?? null,
+        previous_value: params.previousValue ?? null,
+        new_value: params.newValue ?? null,
       });
     },
     [supabase, session]
@@ -620,6 +737,17 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Omit<Lead, 'id' | 'updatedAt' | 'stage'> & { stage?: LeadStage }
   ): Promise<Lead> => {
     setDbError(null);
+    if (!isValidPhoneNumber(input.phone)) {
+      throw new Error(
+        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+      );
+    }
+    const existingDuplicate = findDuplicateLeadByPhone(input.phone, leads);
+    if (existingDuplicate) {
+      throw new Error(
+        `Duplicate phone number: "${existingDuplicate.fullName}" already uses ${existingDuplicate.phone}.`
+      );
+    }
     const stage: LeadStage = input.stage ?? 'New';
     const assignedCounsellorId = permissions.canAssignLeads
       ? input.assignedCounsellorId || null
@@ -651,6 +779,10 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         negotiation_notes: input.negotiationNotes ?? null,
         created_date: input.createdDate || todayISO(),
         last_contact_date: input.lastContactDate || null,
+        next_follow_up_at: input.nextFollowUpAt || null,
+        next_follow_up_time: input.nextFollowUpTime || null,
+        last_follow_up_at: new Date().toISOString(),
+        last_remark: input.lastRemark?.trim() || input.notes?.trim() || null,
         created_by: session.userId || null,
       })
       .select()
@@ -662,12 +794,30 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       throw new Error(msg);
     }
 
+    if (input.nextFollowUpAt) {
+      await supabase.from('follow_ups').insert({
+        subject_type: 'Lead',
+        lead_id: data.id,
+        client_id: null,
+        subject_name: data.full_name,
+        assigned_counsellor_id: assignedCounsellorId,
+        follow_up_date: input.nextFollowUpAt,
+        follow_up_time: input.nextFollowUpTime || '10:00',
+        type: 'Call',
+        notes: input.notes?.trim() || 'Initial scheduled lead follow-up.',
+        status: 'Pending',
+        created_by: session.userId || null,
+      });
+    }
+
     await logActivity({
       entityType: 'lead',
       entityId: data.id,
       leadId: data.id,
       title: 'Lead Created',
-      description: `${data.full_name} (${data.interested_destination} · ${data.interested_visa_type}) added to ${data.stage}.`,
+      description: `${data.full_name} (${data.interested_destination} · ${data.interested_visa_type}) added to ${data.stage}${data.next_follow_up_at ? ` · Next follow-up: ${data.next_follow_up_at}${data.next_follow_up_time ? ` ${data.next_follow_up_time}` : ''}` : ''}.`,
+      activityType: 'Lead Created',
+      newValue: data.stage,
     });
 
     await refreshData();
@@ -681,12 +831,27 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     if (!permissions.canEdit('leads')) {
       throw new Error('Permission denied: you do not have permission to edit leads.');
     }
+    if (input.phone !== undefined) {
+      if (!isValidPhoneNumber(input.phone)) {
+        throw new Error(
+          'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+        );
+      }
+      if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
+        const dup = findDuplicateLeadByPhone(input.phone, leads, id);
+        if (dup) {
+          throw new Error(
+            `Duplicate phone number: "${dup.fullName}" already uses ${dup.phone}.`
+          );
+        }
+      }
+    }
 
     const requestedStage =
       input.stage && input.stage !== target.stage ? input.stage : undefined;
     if (requestedStage) {
-      if (requestedStage === 'Won' || requestedStage === 'Lost') {
-        throw new Error('Use Confirm Lead or Reject Lead actions for terminal stages.');
+      if (requestedStage === 'Converted' || requestedStage === 'Lost') {
+        throw new Error('Use Confirm Lead or Reject Lead actions for Converted and Lost stages.');
       }
       if (!ALLOWED_STAGE_TRANSITIONS[target.stage].includes(requestedStage)) {
         throw new Error(
@@ -748,6 +913,16 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.lastContactDate !== undefined
         ? { last_contact_date: input.lastContactDate || null }
         : {}),
+      ...(input.nextFollowUpAt !== undefined
+        ? { next_follow_up_at: input.nextFollowUpAt || null }
+        : {}),
+      ...(input.nextFollowUpTime !== undefined
+        ? { next_follow_up_time: input.nextFollowUpTime || null }
+        : {}),
+      ...(input.lastRemark !== undefined
+        ? { last_remark: input.lastRemark?.trim() || null }
+        : {}),
+      last_follow_up_at: new Date().toISOString(),
       stage: nextStage,
       status: nextStatus,
     };
@@ -762,20 +937,110 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       throw new Error(error.message);
     }
 
+    // Keep open scheduled follow-up slot synced if Next Follow-up Date/Time changed via Edit Lead
+    if (
+      (input.nextFollowUpAt !== undefined || input.nextFollowUpTime !== undefined) &&
+      input.nextFollowUpAt
+    ) {
+      const openLeadFollowUp = followUps.find(
+        (f) =>
+          (f.leadId === id || (f.subjectType === 'Lead' && f.subjectId === id)) &&
+          f.status !== 'Completed'
+      );
+      if (openLeadFollowUp) {
+        await supabase
+          .from('follow_ups')
+          .update({
+            follow_up_date: input.nextFollowUpAt,
+            follow_up_time: input.nextFollowUpTime || target.nextFollowUpTime || '10:00',
+            assigned_counsellor_id:
+              (permissions.canAssignLeads && input.assignedCounsellorId !== undefined
+                ? input.assignedCounsellorId
+                : target.assignedCounsellorId) || null,
+          })
+          .eq('id', openLeadFollowUp.id);
+      } else {
+        await supabase.from('follow_ups').insert({
+          subject_type: 'Lead',
+          lead_id: id,
+          client_id: null,
+          subject_name: input.fullName ?? target.fullName,
+          assigned_counsellor_id:
+            (permissions.canAssignLeads && input.assignedCounsellorId !== undefined
+              ? input.assignedCounsellorId
+              : target.assignedCounsellorId) || null,
+          follow_up_date: input.nextFollowUpAt,
+          follow_up_time: input.nextFollowUpTime || '10:00',
+          type: 'Call',
+          notes: 'Scheduled follow-up updated via lead edit.',
+          status: 'Pending',
+          created_by: session.userId || null,
+        });
+      }
+    }
+
     const isReassigned =
       permissions.canAssignLeads &&
       input.assignedCounsellorId !== undefined &&
       input.assignedCounsellorId !== target.assignedCounsellorId;
 
+    const prevFollowUpStr = target.nextFollowUpAt
+      ? `${target.nextFollowUpAt}${target.nextFollowUpTime ? ` ${target.nextFollowUpTime}` : ''}`
+      : 'None';
+    const nextDateVal =
+      input.nextFollowUpAt !== undefined ? input.nextFollowUpAt : target.nextFollowUpAt;
+    const nextTimeVal =
+      input.nextFollowUpTime !== undefined ? input.nextFollowUpTime : target.nextFollowUpTime;
+    const nextFollowUpStr = nextDateVal
+      ? `${nextDateVal}${nextTimeVal ? ` ${nextTimeVal}` : ''}`
+      : 'None';
+    const followUpScheduleChanged =
+      (input.nextFollowUpAt !== undefined || input.nextFollowUpTime !== undefined) &&
+      prevFollowUpStr !== nextFollowUpStr;
+
     await logActivity({
       entityType: 'lead',
       entityId: id,
       leadId: id,
-      title: isReassigned ? 'Employee Reassigned' : 'Lead Updated',
+      title: isReassigned
+        ? 'Employee Reassigned'
+        : requestedStage
+          ? `Lead Stage Updated`
+          : 'Lead Updated',
       description: isReassigned
         ? `${input.fullName ?? target.fullName} reassigned from ${getCounsellorName(target.assignedCounsellorId)} to ${getCounsellorName(input.assignedCounsellorId ?? '')}.`
-        : `Updated record for ${input.fullName ?? target.fullName}.`,
+        : requestedStage
+          ? `${input.fullName ?? target.fullName} moved from ${target.stage} to ${requestedStage}.`
+          : `Updated record for ${input.fullName ?? target.fullName}.`,
+      activityType: isReassigned
+        ? 'Reassigned'
+        : requestedStage
+          ? 'Stage Changed'
+          : 'Lead Updated',
+      previousValue: isReassigned
+        ? getCounsellorName(target.assignedCounsellorId)
+        : requestedStage
+          ? target.stage
+          : undefined,
+      newValue: isReassigned
+        ? getCounsellorName(input.assignedCounsellorId ?? '')
+        : requestedStage
+          ? requestedStage
+          : undefined,
     });
+
+    if (followUpScheduleChanged) {
+      await logActivity({
+        entityType: 'lead',
+        entityId: id,
+        leadId: id,
+        title: 'Follow-up Rescheduled',
+        description: `Updated next follow-up for ${input.fullName ?? target.fullName} from ${prevFollowUpStr} to ${nextFollowUpStr}.`,
+        activityType: 'Follow-up Scheduled',
+        previousValue: prevFollowUpStr,
+        newValue: nextFollowUpStr,
+      });
+    }
 
     await refreshData();
   };
@@ -788,11 +1053,14 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const target = leads.find((l) => l.id === id);
     if (!target || target.stage === stage) return;
     if (!ALLOWED_STAGE_TRANSITIONS[target.stage].includes(stage)) return;
-    if (stage === 'Won' || stage === 'Lost') return;
+    if (stage === 'Converted' || stage === 'Lost') return;
 
     const nextStatus = defaultStatusForStage(stage);
+    const nowIso = new Date().toISOString();
     setLeads((prev) =>
-      prev.map((l) => (l.id === id ? { ...l, stage, status: nextStatus } : l))
+      prev.map((l) =>
+        l.id === id ? { ...l, stage, status: nextStatus, lastFollowUpAt: nowIso } : l
+      )
     );
 
     const { error } = await supabase
@@ -800,6 +1068,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       .update({
         stage,
         status: nextStatus,
+        last_follow_up_at: nowIso,
       })
       .eq('id', id);
 
@@ -817,6 +1086,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       leadId: id,
       title: `Moved to ${toLabel}`,
       description: `${target.fullName} moved from ${fromLabel} to ${toLabel}.`,
+      activityType: 'Stage Changed',
+      previousValue: fromLabel,
+      newValue: toLabel,
     });
 
     await refreshData();
@@ -838,6 +1110,97 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       throw new Error(error.message);
     }
     await refreshData();
+  };
+
+  const reassignLeadWithReason = async (
+    leadId: string,
+    newCounsellorId: string,
+    reason: string
+  ): Promise<void> => {
+    if (!permissions.canAssignLeads) {
+      throw new Error('Permission denied: you do not have access to reassign leads.');
+    }
+    setDbError(null);
+    const { error } = await supabase.rpc('reassign_lead_with_reason', {
+      p_lead_id: leadId,
+      p_new_counsellor_id: newCounsellorId,
+      p_reason: reason.trim(),
+    });
+    if (error) {
+      setDbError(error.message);
+      throw new Error(error.message);
+    }
+    await refreshData();
+  };
+
+  const recordLeadFollowUpActivity: CRMContextValue['recordLeadFollowUpActivity'] = async (
+    input
+  ) => {
+    if (!permissions.canEdit('leads')) {
+      throw new Error('Permission denied: you do not have permission to record follow-ups.');
+    }
+
+    const dedupeKey = [
+      input.leadId,
+      input.activityDate,
+      input.activityTime.trim(),
+      input.type,
+      input.remarks.trim().toLowerCase(),
+      input.outcome.trim().toLowerCase(),
+      input.newStage,
+    ].join('::');
+
+    if (inFlightFollowUpKeysRef.current.has(dedupeKey)) {
+      throw new Error('Follow-up activity is already being saved.');
+    }
+
+    const duplicateActivity = findDuplicateFollowUpActivity(followUps, input);
+    if (duplicateActivity) {
+      throw new Error(
+        'Duplicate follow-up prevented: this exact activity has already been recorded for this lead.'
+      );
+    }
+
+    inFlightFollowUpKeysRef.current.add(dedupeKey);
+    setDbError(null);
+    try {
+      const { data, error } = await supabase.rpc('record_lead_followup_activity', {
+        p_lead_id: input.leadId,
+        p_activity_date: input.activityDate,
+        p_activity_time: input.activityTime,
+        p_type: input.type,
+        p_remarks: input.remarks.trim(),
+        p_outcome: input.outcome.trim(),
+        p_new_stage: input.newStage,
+        p_next_follow_up_date: input.nextFollowUpDate || null,
+        p_next_follow_up_time: input.nextFollowUpTime || null,
+        p_lost_reason: input.lostReason || null,
+        p_lost_notes: input.lostNotes?.trim() || null,
+      });
+
+      if (error || !data) {
+        const msg = error?.message ?? 'Failed to record follow-up activity.';
+        setDbError(msg);
+        throw new Error(msg);
+      }
+
+      if (input.newStage === 'Converted') {
+        const existingLead = leads.find((l) => l.id === input.leadId);
+        if (existingLead && !existingLead.convertedCustomerId) {
+          const match = findMatchingCustomerForLead(existingLead);
+          await supabase.rpc('convert_lead_to_client', {
+            p_lead_id: input.leadId,
+            p_link_client_id: match?.id ?? null,
+            p_force: true,
+          });
+        }
+      }
+
+      await refreshData();
+      return mapFollowUp(data as DbFollowUpRow, counsellors);
+    } finally {
+      inFlightFollowUpKeysRef.current.delete(dedupeKey);
+    }
   };
 
   const deleteLead = async (id: string): Promise<void> => {
@@ -1622,15 +1985,16 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     async (leadId: string) => {
       const { data: openRows } = await supabase
         .from('follow_ups')
-        .select('follow_up_date')
+        .select('follow_up_date, follow_up_time')
         .eq('lead_id', leadId)
         .neq('status', 'Completed')
         .order('follow_up_date', { ascending: true })
         .limit(1);
       const nextDate = openRows?.[0]?.follow_up_date ?? null;
+      const nextTime = openRows?.[0]?.follow_up_time ?? null;
       await supabase
         .from('leads')
-        .update({ next_follow_up_at: nextDate })
+        .update({ next_follow_up_at: nextDate, next_follow_up_time: nextTime })
         .eq('id', leadId);
     },
     [supabase]
@@ -2145,6 +2509,446 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setHasLegacyLocalData(false);
   };
 
+  useEffect(() => {
+    const urlSet = createdObjectUrlsRef.current;
+    return () => {
+      for (const url of urlSet) {
+        URL.revokeObjectURL(url);
+      }
+      urlSet.clear();
+    };
+  }, []);
+
+  const resolveDocEntityName = (entityType: DocumentEntityType, entityId: string): string => {
+    if (entityType === 'lead') {
+      return leads.find((l) => l.id === entityId)?.fullName ?? 'Lead Record';
+    }
+    return customers.find((c) => c.id === entityId)?.fullName ?? 'Client Record';
+  };
+
+  const nowTimestampLabel = () => {
+    const now = new Date();
+    return `${now.toISOString().slice(0, 10)} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+  };
+
+  const uploadDocuments: CRMContextValue['uploadDocuments'] = async (input) => {
+    if (
+      !canAccessDocumentEntity(
+        input.entityType,
+        input.entityId,
+        leads,
+        customers,
+        session,
+        permissions
+      )
+    ) {
+      throw new Error('Permission denied: you cannot upload documents for this record.');
+    }
+
+    if (input.documentType === 'Other' && !input.customDocumentName?.trim()) {
+      throw new Error('Custom document name is required when document type is Other.');
+    }
+
+    const { validFiles, errors } = validateSelectedFiles(input.files);
+    if (validFiles.length === 0) {
+      throw new Error(errors[0] ?? 'No valid files selected.');
+    }
+
+    const entityName = resolveDocEntityName(input.entityType, input.entityId);
+    const todayStr = todayISO();
+    const ts = nowTimestampLabel();
+    const baseName =
+      input.documentType === 'Other'
+        ? input.customDocumentName!.trim()
+        : input.documentType;
+
+    const existingToReplace = input.replacesDocumentId
+      ? documents.find((d) => d.id === input.replacesDocumentId)
+      : undefined;
+
+    const createdDocs: CRMDocument[] = [];
+    const createdLogs: DocumentActivityEntry[] = [];
+
+    validFiles.forEach((file, index) => {
+      const scanStatus = simulateDemoScan(file.name);
+      const objectUrl = URL.createObjectURL(file);
+      createdObjectUrlsRef.current.add(objectUrl);
+
+      const newId = `doc-local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${index}`;
+      const docName =
+        validFiles.length > 1 ? `${baseName} (${index + 1})` : baseName;
+      const version = existingToReplace && index === 0 ? existingToReplace.version + 1 : 1;
+
+      const nextDoc: CRMDocument = {
+        id: newId,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        entityName,
+        documentName: docName,
+        documentType: input.documentType,
+        customDocumentName: input.customDocumentName?.trim() || undefined,
+        checklistItemId: input.checklistItemId ?? existingToReplace?.checklistItemId,
+        isRequired: input.isRequired ?? existingToReplace?.isRequired,
+        fileName: file.name,
+        fileFormat: detectFileFormat(file.name, file.type),
+        fileSizeBytes: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        objectUrl,
+        uploadDate: todayStr,
+        uploadedBy: session.name || 'Workspace User',
+        uploadedById: session.counsellorId || session.userId || 'local-user',
+        requestedDate: existingToReplace?.requestedDate ?? todayStr,
+        status: 'Received',
+        issueDate: input.issueDate || undefined,
+        expiryDate: input.expiryDate || undefined,
+        scanStatus,
+        version,
+        replacesDocumentId:
+          existingToReplace && index === 0 ? existingToReplace.id : undefined,
+      };
+
+      createdDocs.push(nextDoc);
+
+      createdLogs.push({
+        id: `dact-${newId}`,
+        documentId: newId,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        documentName: docName,
+        action: existingToReplace && index === 0 ? 'Replaced' : 'Uploaded',
+        performedBy: session.name || 'Workspace User',
+        performedByRole: session.role,
+        timestamp: ts,
+        details:
+          existingToReplace && index === 0
+            ? `Replaced "${existingToReplace.fileName}" (v${existingToReplace.version}) with "${file.name}" (${formatFileSize(file.size)}, ${scanStatus}).`
+            : `Uploaded "${file.name}" (${detectFileFormat(file.name, file.type)}, ${formatFileSize(file.size)}, ${scanStatus}).`,
+        previousValue: existingToReplace && index === 0 ? existingToReplace.status : undefined,
+        newValue: 'Received',
+      });
+    });
+
+    setDocuments((prev) => {
+      const updatedPrev = existingToReplace
+        ? prev.map((d) =>
+            d.id === existingToReplace.id
+              ? {
+                  ...d,
+                  isArchivedVersion: true,
+                  replacedByDocumentId: createdDocs[0]?.id,
+                }
+              : d
+          )
+        : prev;
+      return [...createdDocs, ...updatedPrev];
+    });
+    setDocumentActivityLogs((prev) => [...createdLogs, ...prev]);
+
+    return { uploaded: createdDocs, errors };
+  };
+
+  const requestDocument: CRMContextValue['requestDocument'] = async (input) => {
+    if (
+      !canAccessDocumentEntity(
+        input.entityType,
+        input.entityId,
+        leads,
+        customers,
+        session,
+        permissions
+      )
+    ) {
+      throw new Error('Permission denied: you cannot request documents for this record.');
+    }
+
+    const todayStr = todayISO();
+    const id = `doc-req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const entityName = resolveDocEntityName(input.entityType, input.entityId);
+
+    const pendingDoc: CRMDocument = {
+      id,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      entityName,
+      documentName: input.documentName,
+      documentType: input.documentType,
+      checklistItemId: input.checklistItemId,
+      isRequired: input.isRequired,
+      fileName: 'Awaiting upload',
+      fileFormat: '—',
+      fileSizeBytes: 0,
+      mimeType: '',
+      uploadDate: '',
+      uploadedBy: session.name || 'Workspace User',
+      uploadedById: session.counsellorId || session.userId || 'local-user',
+      requestedDate: todayStr,
+      status: 'Pending',
+      scanStatus: 'Awaiting Scan',
+      version: 1,
+    };
+
+    const logEntry: DocumentActivityEntry = {
+      id: `dact-${id}`,
+      documentId: id,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      documentName: input.documentName,
+      action: 'Requested',
+      performedBy: session.name || 'Workspace User',
+      performedByRole: session.role,
+      timestamp: nowTimestampLabel(),
+      details: `Requested ${input.documentName} from ${entityName}.`,
+      newValue: 'Pending',
+    };
+
+    setDocuments((prev) => [pendingDoc, ...prev]);
+    setDocumentActivityLogs((prev) => [logEntry, ...prev]);
+    return pendingDoc;
+  };
+
+  const verifyDocument = async (documentId: string): Promise<void> => {
+    if (!permissions.isAdmin) {
+      throw new Error('Only Admin reviewers can verify documents.');
+    }
+    const target = documents.find((d) => d.id === documentId);
+    if (!target) return;
+    if (target.status === 'Pending') {
+      throw new Error('Cannot verify a document before a file has been uploaded.');
+    }
+
+    const todayStr = todayISO();
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === documentId
+          ? {
+              ...d,
+              status: 'Verified',
+              rejectionReason: undefined,
+              verifiedBy: session.name || 'Admin',
+              verifiedAt: todayStr,
+            }
+          : d
+      )
+    );
+    setDocumentActivityLogs((prev) => [
+      {
+        id: `dact-ver-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        documentId,
+        entityType: target.entityType,
+        entityId: target.entityId,
+        documentName: target.documentName,
+        action: 'Verified',
+        performedBy: session.name || 'Admin',
+        performedByRole: session.role,
+        timestamp: nowTimestampLabel(),
+        details: `Verified "${target.fileName}" after admin review.`,
+        previousValue: target.status,
+        newValue: 'Verified',
+      },
+      ...prev,
+    ]);
+  };
+
+  const rejectDocument = async (documentId: string, reason: string): Promise<void> => {
+    if (!permissions.isAdmin) {
+      throw new Error('Only Admin reviewers can reject documents.');
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new Error('Rejection reason is mandatory (minimum 3 characters).');
+    }
+    const target = documents.find((d) => d.id === documentId);
+    if (!target) return;
+
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === documentId
+          ? {
+              ...d,
+              status: 'Rejected',
+              rejectionReason: cleanReason,
+            }
+          : d
+      )
+    );
+    setDocumentActivityLogs((prev) => [
+      {
+        id: `dact-rej-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        documentId,
+        entityType: target.entityType,
+        entityId: target.entityId,
+        documentName: target.documentName,
+        action: 'Rejected',
+        performedBy: session.name || 'Admin',
+        performedByRole: session.role,
+        timestamp: nowTimestampLabel(),
+        details: `Rejected "${target.fileName}". Reason: ${cleanReason}`,
+        previousValue: target.status,
+        newValue: 'Rejected',
+      },
+      ...prev,
+    ]);
+  };
+
+  const updateDocumentExpiry = async (
+    documentId: string,
+    issueDate?: string,
+    expiryDate?: string
+  ): Promise<void> => {
+    const target = documents.find((d) => d.id === documentId);
+    if (!target) return;
+    if (
+      !canAccessDocumentEntity(
+        target.entityType,
+        target.entityId,
+        leads,
+        customers,
+        session,
+        permissions
+      )
+    ) {
+      throw new Error('Permission denied: cannot update expiry for this document.');
+    }
+
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === documentId
+          ? {
+              ...d,
+              issueDate: issueDate || undefined,
+              expiryDate: expiryDate || undefined,
+            }
+          : d
+      )
+    );
+    setDocumentActivityLogs((prev) => [
+      {
+        id: `dact-exp-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        documentId,
+        entityType: target.entityType,
+        entityId: target.entityId,
+        documentName: target.documentName,
+        action: 'Expiry Updated',
+        performedBy: session.name || 'Workspace User',
+        performedByRole: session.role,
+        timestamp: nowTimestampLabel(),
+        details: expiryDate
+          ? `Updated expiry date to ${expiryDate}${issueDate ? ` (Issue: ${issueDate})` : ''}.`
+          : 'Cleared document expiry date.',
+        previousValue: target.expiryDate ?? 'None',
+        newValue: expiryDate ?? 'None',
+      },
+      ...prev,
+    ]);
+  };
+
+  const recordDocumentDownload = async (documentId: string): Promise<void> => {
+    const target = documents.find((d) => d.id === documentId);
+    if (!target) return;
+    if (
+      !canAccessDocumentEntity(
+        target.entityType,
+        target.entityId,
+        leads,
+        customers,
+        session,
+        permissions
+      )
+    ) {
+      throw new Error('Permission denied: you do not have access to download this document.');
+    }
+    if (target.status === 'Pending' || target.fileSizeBytes === 0) {
+      throw new Error('No uploaded file is available to download yet.');
+    }
+
+    if (typeof window !== 'undefined') {
+      const a = document.createElement('a');
+      let tempUrl: string | null = null;
+      if (target.objectUrl) {
+        a.href = target.objectUrl;
+      } else {
+        const placeholderBlob = new Blob(
+          [
+            `Thani Immigrations CRM — Local Demo Document\n` +
+              `Document Name: ${target.documentName}\n` +
+              `Document Type: ${target.documentType}\n` +
+              `Client/Lead: ${target.entityName}\n` +
+              `Original File: ${target.fileName}\n` +
+              `Status: ${target.status}\n` +
+              `Scan Status: ${target.scanStatus}\n` +
+              `Uploaded By: ${target.uploadedBy} on ${target.uploadDate}\n`,
+          ],
+          { type: 'text/plain;charset=utf-8' }
+        );
+        tempUrl = URL.createObjectURL(placeholderBlob);
+        a.href = tempUrl;
+      }
+      a.download = target.fileName || `${target.documentName}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (tempUrl) {
+        window.setTimeout(() => URL.revokeObjectURL(tempUrl!), 1000);
+      }
+    }
+
+    const now = new Date();
+    const downloadDate = now.toISOString().slice(0, 10);
+    const downloadTime = `${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+
+    const logRow: DocumentDownloadLog = {
+      id: `ddown-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      documentId: target.id,
+      documentName: target.documentName,
+      entityType: target.entityType,
+      entityId: target.entityId,
+      clientName: target.entityName,
+      downloadedBy: session.name || 'Workspace User',
+      downloadedById: session.userId || session.counsellorId || 'local-user',
+      userRole: session.role,
+      downloadDate,
+      downloadTime,
+      timestamp: now.toISOString(),
+    };
+
+    setDocumentDownloadLogs((prev) => [logRow, ...prev]);
+    setDocumentActivityLogs((prev) => [
+      {
+        id: `dact-dl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        documentId: target.id,
+        entityType: target.entityType,
+        entityId: target.entityId,
+        documentName: target.documentName,
+        action: 'Downloaded',
+        performedBy: session.name || 'Workspace User',
+        performedByRole: session.role,
+        timestamp: `${downloadDate} ${downloadTime}`,
+        details: `Downloaded "${target.fileName}" (${session.role}).`,
+      },
+      ...prev,
+    ]);
+  };
+
+  const updateChecklistTemplate = (
+    serviceKey: DocumentChecklistServiceKey,
+    items: DocumentChecklistTemplateItem[]
+  ) => {
+    if (!permissions.isAdmin) return;
+    setChecklistTemplates((prev) => ({
+      ...prev,
+      [serviceKey]: items.map((item) => ({ ...item })),
+    }));
+  };
+
+  const resetChecklistTemplates = () => {
+    if (!permissions.isAdmin) return;
+    setChecklistTemplates(cloneChecklistTemplates(DEFAULT_DOCUMENT_CHECKLIST_TEMPLATES));
+  };
+
   return (
     <CRMContext.Provider
       value={{
@@ -2167,6 +2971,8 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         updateLead,
         moveLeadStage,
         markLeadAsLost,
+        reassignLeadWithReason,
+        recordLeadFollowUpActivity,
         deleteLead,
         findMatchingCustomerForLead,
         convertLeadToCustomer,
@@ -2217,6 +3023,18 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         hasLegacyLocalData,
         importLegacyLocalData,
         dismissLegacyLocalData,
+        documents,
+        documentActivityLogs,
+        documentDownloadLogs,
+        checklistTemplates,
+        uploadDocuments,
+        requestDocument,
+        verifyDocument,
+        rejectDocument,
+        updateDocumentExpiry,
+        recordDocumentDownload,
+        updateChecklistTemplate,
+        resetChecklistTemplates,
       }}
     >
       {children}
