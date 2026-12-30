@@ -61,3 +61,71 @@ export function DuplicateContactAlert({
     </div>
   );
 }
+
+export interface DuplicateSummaryEntry {
+  entityType: 'Lead' | 'Client';
+  id: string | null;
+  fullName: string;
+}
+
+export function DuplicateSummaryBanner({
+  emailMatch,
+  phoneMatch,
+  onViewMatch,
+}: {
+  emailMatch: DuplicateSummaryEntry | null;
+  phoneMatch: DuplicateSummaryEntry | null;
+  onViewMatch: (match: DuplicateSummaryEntry) => void;
+}) {
+  if (!emailMatch && !phoneMatch) return null;
+
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+      <div className="space-y-0.5">
+        <p className="font-semibold">
+          Save blocked: duplicate contact details found.
+        </p>
+        {emailMatch && (
+          <p>
+            Email matches existing {emailMatch.entityType}:{' '}
+            <strong>{emailMatch.fullName}</strong>
+            {emailMatch.id && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => onViewMatch(emailMatch)}
+                  className="font-semibold underline underline-offset-2"
+                >
+                  View {emailMatch.entityType}
+                </button>
+              </>
+            )}
+          </p>
+        )}
+        {phoneMatch && (
+          <p>
+            Phone matches existing {phoneMatch.entityType}:{' '}
+            <strong>{phoneMatch.fullName}</strong>
+            {phoneMatch.id && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  onClick={() => onViewMatch(phoneMatch)}
+                  className="font-semibold underline underline-offset-2"
+                >
+                  View {phoneMatch.entityType}
+                </button>
+              </>
+            )}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

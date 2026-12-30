@@ -33,7 +33,10 @@ import {
   type RemoteContactDuplicateMatch,
 } from '@/lib/contact-duplicate-rpc';
 import { createClient } from '@/lib/supabase/client';
-import { DuplicateContactAlert } from '@/components/shared/duplicate-contact-alert';
+import {
+  DuplicateContactAlert,
+  DuplicateSummaryBanner,
+} from '@/components/shared/duplicate-contact-alert';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
 import {
@@ -259,8 +262,6 @@ export function CustomerFormDialog({
     return localDuplicates.phoneMatch;
   }, [localDuplicates.phoneMatch, customer, watchedPhone]);
 
-  const isDuplicateCollision = Boolean(emailCollision || phoneCollision);
-
   const currentEmailKey = `${formInstanceKey}:${normalizeEmail(watchedEmail)}`;
   const currentPhoneKey = `${formInstanceKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
   const currentSubmitKey = `${currentEmailKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
@@ -270,6 +271,59 @@ export function CustomerFormDialog({
     remoteEmailState?.key === currentEmailKey ? remoteEmailState.match : null;
   const remotePhoneMatch =
     remotePhoneState?.key === currentPhoneKey ? remotePhoneState.match : null;
+
+  const isDuplicateCollision = Boolean(
+    emailCollision || phoneCollision || remoteEmailMatch || remotePhoneMatch
+  );
+
+  // Live cross-RLS check so Employees see duplicate warnings before clicking Save
+  useEffect(() => {
+    if (!open) return;
+    const normEmail = normalizeEmail(watchedEmail);
+    const normPhone = normalizePhoneNumber(watchedPhone ?? '');
+    const emailChanged =
+      Boolean(normEmail) && (!customer || normEmail !== normalizeEmail(customer.email));
+    const phoneChanged =
+      normPhone.length >= 6 &&
+      (!customer || normPhone !== normalizePhoneNumber(customer.phone));
+
+    const queryEmail = emailChanged && !emailCollision ? watchedEmail : undefined;
+    const queryPhone = phoneChanged && !phoneCollision ? watchedPhone : undefined;
+    if (!queryEmail && !queryPhone) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkRemoteContactDuplicate(supabase, {
+        email: queryEmail,
+        phone: queryPhone,
+        excludeCustomerId: customer?.id,
+        excludeLeadId: customer?.sourceLeadId || undefined,
+      }).then((res) => {
+        if (cancelled) return;
+        if (res.emailMatch) {
+          setRemoteEmailState({ key: currentEmailKey, match: res.emailMatch });
+        }
+        if (res.phoneMatch) {
+          setRemotePhoneState({ key: currentPhoneKey, match: res.phoneMatch });
+        }
+      });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    open,
+    watchedEmail,
+    watchedPhone,
+    customer,
+    emailCollision,
+    phoneCollision,
+    supabase,
+    currentEmailKey,
+    currentPhoneKey,
+  ]);
 
   useEffect(() => {
     if (errors.phone?.type === 'manual') clearErrors('phone');
@@ -865,6 +919,12 @@ export function CustomerFormDialog({
               {...register('notes')}
             />
           </FormField>
+
+          <DuplicateSummaryBanner
+            emailMatch={effectiveEmailAlert}
+            phoneMatch={effectivePhoneAlert}
+            onViewMatch={handleOpenDuplicateMatch}
+          />
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>

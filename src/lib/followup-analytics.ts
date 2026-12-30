@@ -186,10 +186,75 @@ export function isTodayOrPastDate(dateStr?: string, now: Date = new Date()): boo
   return (dateStr ?? '').trim() <= toLocalDateISO(now);
 }
 
+const CC_3_PREFIXES = [
+  '971',
+  '966',
+  '974',
+  '965',
+  '968',
+  '973',
+  '880',
+  '977',
+  '975',
+  '960',
+  '353',
+  '351',
+  '358',
+];
+const CC_2_PREFIXES = [
+  '91',
+  '92',
+  '94',
+  '44',
+  '60',
+  '61',
+  '64',
+  '65',
+  '49',
+  '33',
+  '39',
+  '34',
+  '31',
+  '41',
+  '43',
+  '46',
+  '47',
+  '48',
+  '81',
+  '82',
+  '86',
+  '27',
+  '20',
+];
+
 export function normalizePhoneNumber(phone: string): string {
-  const digits = phone.replace(/\D/g, '');
+  let digits = phone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00') && digits.length > 10) {
+    digits = digits.slice(2);
+  }
   if (digits.length > 10) {
-    return digits.slice(-10);
+    const cc3 = CC_3_PREFIXES.find(
+      (cc) => digits.startsWith(cc) && digits.length - cc.length >= 7
+    );
+    if (cc3) {
+      digits = digits.slice(cc3.length);
+    } else if (digits.length === 11 && digits.startsWith('1')) {
+      digits = digits.slice(1);
+    } else {
+      const cc2 = CC_2_PREFIXES.find(
+        (cc) => digits.startsWith(cc) && digits.length - cc.length >= 7
+      );
+      if (cc2) {
+        digits = digits.slice(cc2.length);
+      } else {
+        digits = digits.slice(-10);
+      }
+    }
+  }
+  digits = digits.replace(/^0+/, '') || digits;
+  if (digits.length > 10) {
+    digits = digits.slice(-10);
   }
   return digits;
 }
