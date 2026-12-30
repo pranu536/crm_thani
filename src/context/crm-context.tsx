@@ -51,6 +51,7 @@ import {
   formatContactDuplicateError,
 } from '@/lib/contact-duplicate-rpc';
 import {
+  PHONE_VALIDATION_MESSAGE,
   findCrossEntityContactDuplicates,
   findDuplicateCounsellor,
   findDuplicateFollowUpActivity,
@@ -762,9 +763,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   ): Promise<Lead> => {
     setDbError(null);
     if (!isValidPhoneNumber(input.phone)) {
-      throw new Error(
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-      );
+      throw new Error(PHONE_VALIDATION_MESSAGE);
     }
     const localDuplicate = findCrossEntityContactDuplicates(
       { email: input.email, phone: input.phone },
@@ -879,9 +878,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Permission denied: you do not have permission to edit leads.');
     }
     if (input.phone !== undefined && !isValidPhoneNumber(input.phone)) {
-      throw new Error(
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-      );
+      throw new Error(PHONE_VALIDATION_MESSAGE);
     }
 
     const checkPhone =
@@ -1418,9 +1415,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   ): Promise<Customer> => {
     setDbError(null);
     if (!isValidPhoneNumber(input.phone)) {
-      throw new Error(
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-      );
+      throw new Error(PHONE_VALIDATION_MESSAGE);
     }
     const localDuplicate = findCrossEntityContactDuplicates(
       { email: input.email, phone: input.phone },
@@ -1504,9 +1499,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     if (!target) return;
 
     if (input.phone !== undefined && !isValidPhoneNumber(input.phone)) {
-      throw new Error(
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-      );
+      throw new Error(PHONE_VALIDATION_MESSAGE);
     }
 
     const checkPhone =
@@ -1642,9 +1635,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const addCounsellor = async (input: CounsellorMutationInput): Promise<Counsellor> => {
     setDbError(null);
     if (!isValidPhoneNumber(input.phone)) {
-      throw new Error(
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-      );
+      throw new Error(PHONE_VALIDATION_MESSAGE);
     }
     const existingDup = findDuplicateCounsellor(
       {
@@ -1702,9 +1693,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     if (target) {
       if (input.phone !== undefined) {
         if (!isValidPhoneNumber(input.phone)) {
-          throw new Error(
-            'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-          );
+          throw new Error(PHONE_VALIDATION_MESSAGE);
         }
         if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
           const dup = findDuplicateCounsellor({ phone: input.phone }, counsellors, id);

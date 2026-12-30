@@ -12,6 +12,7 @@ import {
   normalizeEmployeePermissions,
 } from '@/lib/permissions';
 import {
+  PHONE_VALIDATION_MESSAGE,
   findDuplicateCounsellor,
   isValidOptionalEmail,
   isValidOptionalTextNoWhitespaceOnly,
@@ -61,12 +62,8 @@ function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
       email: z.string().trim().email('Enter a valid email address'),
       phone: z
         .string()
-        .trim()
-        .min(1, 'Phone number is required')
-        .refine(
-          isValidPhoneNumber,
-          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
-        ),
+        .min(1, PHONE_VALIDATION_MESSAGE)
+        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
       specialization: z.string().trim().min(2, 'Specialization is required'),
       status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
       targetConversions: z
@@ -163,6 +160,7 @@ export function CounsellorFormDialog({
     reset,
     setError,
     clearErrors,
+    trigger,
     formState: { errors, isSubmitting },
   } = useForm<CounsellorFormValues>({
     resolver: zodResolver(counsellorSchema),
@@ -635,10 +633,14 @@ export function CounsellorFormDialog({
             <FormField label="Phone" htmlFor="cns-phone" required error={errors.phone?.message}>
               <Input
                     id="cns-phone"
-                    placeholder="Phone number"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    placeholder="10-digit phone number (e.g. 9876543210)"
                     {...register('phone', {
                       onChange: () => {
                         if (accountError) setAccountError(null);
+                        void trigger('phone');
                       },
                     })}
                   />

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createAdminClient, hasServiceRoleKey } from '@/lib/supabase/admin';
 import { verifyAdminCaller, upsertEmployeePermissionRows } from '@/lib/supabase/admin-auth';
 import {
+  PHONE_VALIDATION_MESSAGE,
   isValidOptionalEmail,
   isValidPersonName,
   isValidPhoneNumber,
@@ -30,12 +31,8 @@ const createCounsellorSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
   phone: z
     .string()
-    .trim()
-    .min(1, 'Phone number is required')
-    .refine(
-      isValidPhoneNumber,
-      'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
-    ),
+    .min(1, PHONE_VALIDATION_MESSAGE)
+    .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
   specialization: z.string().trim().min(2, 'Specialization is required'),
   status: z.enum(['Active', 'On Leave', 'Inactive']),
   targetConversions: z.number().int().min(1).max(500),
@@ -55,11 +52,7 @@ const updateCounsellorSchema = z.object({
   email: z.string().trim().email('Enter a valid email address').optional(),
   phone: z
     .string()
-    .trim()
-    .refine(
-      isValidPhoneNumber,
-      'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
-    )
+    .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE)
     .optional(),
   specialization: z.string().trim().min(2).optional(),
   status: z.enum(['Active', 'On Leave', 'Inactive']).optional(),

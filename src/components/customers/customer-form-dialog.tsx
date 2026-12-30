@@ -21,6 +21,7 @@ import {
   VISA_TYPES,
 } from '@/lib/constants';
 import {
+  PHONE_VALIDATION_MESSAGE,
   findCrossEntityContactDuplicates,
   isTodayOrPastDate,
   isValidDateString,
@@ -83,12 +84,8 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
         .optional(),
       phone: z
         .string()
-        .trim()
-        .min(1, 'Phone number is required')
-        .refine(
-          isValidPhoneNumber,
-          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
-        ),
+        .min(1, PHONE_VALIDATION_MESSAGE)
+        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
       dateOfBirth: z.string().optional(),
       age: z.string().optional(),
       experienceLevel: z.string().optional(),
@@ -301,6 +298,7 @@ export function CustomerFormDialog({
     setValue,
     setError,
     clearErrors,
+    trigger,
     formState: { errors, isSubmitting },
   } = useForm<CustomerFormValues>({
     resolver: zodResolver(customerSchema),
@@ -741,7 +739,18 @@ export function CustomerFormDialog({
             </FormField>
 
             <FormField label="Phone" htmlFor="cust-phone" required error={errors.phone?.message}>
-              <Input id="cust-phone" placeholder="Phone number" {...register('phone')} />
+              <Input
+                id="cust-phone"
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="10-digit phone number (e.g. 9876543210)"
+                {...register('phone', {
+                  onChange: () => {
+                    void trigger('phone');
+                  },
+                })}
+              />
               {effectivePhoneAlert && (
                 <DuplicateContactAlert
                   field="phone"

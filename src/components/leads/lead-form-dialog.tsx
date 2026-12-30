@@ -29,6 +29,7 @@ import {
   formatLeadStatusLabel,
 } from '@/lib/constants';
 import {
+  PHONE_VALIDATION_MESSAGE,
   findCrossEntityContactDuplicates,
   isTodayOrFutureDate,
   isTodayOrPastDate,
@@ -102,12 +103,8 @@ function buildLeadSchema(existingLead?: Lead | null) {
         .optional(),
       phone: z
         .string()
-        .trim()
-        .min(1, 'Phone number is required')
-        .refine(
-          isValidPhoneNumber,
-          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
-        ),
+        .min(1, PHONE_VALIDATION_MESSAGE)
+        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
       currentCity: z.string().optional(),
       age: z.string().optional(),
       experienceLevel: z.string().optional(),
@@ -415,6 +412,7 @@ export function LeadFormDialog({
     setValue,
     setError,
     clearErrors,
+    trigger,
     formState: { errors, isSubmitting },
   } = useForm<LeadFormValues>({
     resolver: zodResolver(schema),
@@ -892,9 +890,14 @@ export function LeadFormDialog({
               <Input
                 id="lead-phone"
                 type="tel"
-                inputMode="tel"
-                placeholder="Phone number (e.g. +91 9876543210)"
-                {...register('phone')}
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="10-digit phone number (e.g. 9876543210)"
+                {...register('phone', {
+                  onChange: () => {
+                    void trigger('phone');
+                  },
+                })}
               />
               {effectivePhoneAlert && (
                 <DuplicateContactAlert

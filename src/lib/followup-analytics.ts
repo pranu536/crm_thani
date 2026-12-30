@@ -282,15 +282,12 @@ export function normalizePhoneNumber(phone: string): string {
   return digits;
 }
 
+export const PHONE_VALIDATION_MESSAGE = 'Phone number must contain exactly 10 digits.';
+
 export function isValidPhoneNumber(phone: string): boolean {
-  const trimmed = phone.trim();
-  if (!trimmed) return false;
-  if (!/^(?:\+\s*)?[\d\s().-]+$/.test(trimmed)) return false;
-  const rawDigits = trimmed.replace(/\D/g, '');
-  if (rawDigits.length < 7 || rawDigits.length > 15) return false;
-  if (/^0+$/.test(rawDigits)) return false;
-  const normalizedDigits = normalizePhoneNumber(trimmed);
-  if (normalizedDigits.length < 7 || normalizedDigits.length > 15) return false;
+  if (typeof phone !== 'string') return false;
+  if (!/^\d{10}$/.test(phone)) return false;
+  if (/^0{10}$/.test(phone)) return false;
   return true;
 }
 
