@@ -22,7 +22,15 @@ import {
 } from '@/lib/constants';
 import {
   findCrossEntityContactDuplicates,
+  isTodayOrPastDate,
+  isValidDateString,
+  isValidOptionalAge,
+  isValidOptionalCity,
   isValidOptionalEmail,
+  isValidOptionalNationality,
+  isValidOptionalPassport,
+  isValidOptionalTextNoWhitespaceOnly,
+  isValidPersonName,
   isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
@@ -36,6 +44,7 @@ import { createClient } from '@/lib/supabase/client';
 import {
   DuplicateContactAlert,
   DuplicateSummaryBanner,
+  type DuplicateSummaryEntry,
 } from '@/components/shared/duplicate-contact-alert';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
@@ -61,47 +70,157 @@ import { FormField } from '@/components/shared/form-field';
 import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 
-const customerSchema = z.object({
-  customerCode: z.string().trim().optional(),
-  fullName: z.string().trim().min(2, 'Full name is required'),
-  email: z
-    .string()
-    .trim()
-    .refine(isValidOptionalEmail, 'Enter a valid email address')
-    .optional(),
-  phone: z
-    .string()
-    .trim()
-    .min(1, 'Phone number is required')
-    .refine(
-      isValidPhoneNumber,
-      'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only)'
-    ),
-  dateOfBirth: z.string().optional(),
-  age: z.string().optional(),
-  experienceLevel: z.string().optional(),
-  highestQualification: z.string().optional(),
-  nationality: z.string().trim().optional(),
-  passportNumber: z.string().trim().optional(),
-  currentCity: z.string().trim().optional(),
-  interestedDestination: z.string().trim().min(2, 'Destination is required'),
-  visaCategory: z.string().trim().min(2, 'Visa category is required'),
-  serviceCategory: z.string().optional(),
-  serviceSubcategory: z.string().optional(),
-  serviceDetails: z.record(z.string(), z.string().optional()).optional(),
-  journeyStep: z.string().optional(),
-  assignedCounsellorId: z.string().optional(),
-  status: z
-    .string()
-    .optional()
-    .refine(
-      (v) => !v || CUSTOMER_STATUSES.includes(v as CustomerStatus),
-      'Select a valid client status'
-    ),
-  notes: z.string().optional(),
-});
+function buildCustomerSchema(existingCustomer?: Customer | null) {
+  const isEditing = Boolean(existingCustomer);
+  return z
+    .object({
+      customerCode: z.string().trim().optional(),
+      fullName: z.string().trim().min(2, 'Full name is required'),
+      email: z
+        .string()
+        .trim()
+        .refine(isValidOptionalEmail, 'Enter a valid email address')
+        .optional(),
+      phone: z
+        .string()
+        .trim()
+        .min(1, 'Phone number is required')
+        .refine(
+          isValidPhoneNumber,
+          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
+        ),
+      dateOfBirth: z.string().optional(),
+      age: z.string().optional(),
+      experienceLevel: z.string().optional(),
+      highestQualification: z.string().optional(),
+      nationality: z.string().optional(),
+      passportNumber: z.string().optional(),
+      currentCity: z.string().optional(),
+      interestedDestination: z.string().trim().min(2, 'Destination is required'),
+      visaCategory: z.string().trim().min(2, 'Visa category is required'),
+      serviceCategory: z.string().optional(),
+      serviceSubcategory: z.string().optional(),
+      serviceDetails: z.record(z.string(), z.string().optional()).optional(),
+      journeyStep: z.string().optional(),
+      assignedCounsellorId: z.string().optional(),
+      status: z
+        .string()
+        .optional()
+        .refine(
+          (v) => !v || CUSTOMER_STATUSES.includes(v as CustomerStatus),
+          'Select a valid client status'
+        ),
+      notes: z.string().optional(),
+    })
+    .superRefine((data, ctx) => {
+      const fullNameChanged =
+        !isEditing || data.fullName.trim() !== (existingCustomer?.fullName ?? '').trim();
+      if (fullNameChanged && !isValidPersonName(data.fullName)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Full name may contain only letters, spaces, hyphens (-), apostrophes (\'), and periods.',
+          path: ['fullName'],
+        });
+      }
 
-type CustomerFormValues = z.infer<typeof customerSchema>;
+      const cityChanged =
+        !isEditing || (data.currentCity ?? '') !== (existingCustomer?.currentCity ?? '');
+      if (data.currentCity !== undefined && data.currentCity !== '') {
+        if (data.currentCity.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Current city cannot contain only spaces.',
+            path: ['currentCity'],
+          });
+        } else if (cityChanged && !isValidOptionalCity(data.currentCity)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'Enter a valid city name without numbers or invalid special characters.',
+            path: ['currentCity'],
+          });
+        }
+      }
+
+      const natChanged =
+        !isEditing || (data.nationality ?? '') !== (existingCustomer?.nationality ?? '');
+      if (data.nationality !== undefined && data.nationality !== '') {
+        if (data.nationality.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Nationality cannot contain only spaces.',
+            path: ['nationality'],
+          });
+        } else if (natChanged && !isValidOptionalNationality(data.nationality)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid nationality without numbers or invalid characters.',
+            path: ['nationality'],
+          });
+        }
+      }
+
+      if (data.dateOfBirth?.trim()) {
+        if (!isValidDateString(data.dateOfBirth.trim())) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid date of birth.',
+            path: ['dateOfBirth'],
+          });
+        } else if (!isTodayOrPastDate(data.dateOfBirth.trim())) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Date of birth cannot be in the future.',
+            path: ['dateOfBirth'],
+          });
+        }
+      }
+
+      if (
+        !isValidOptionalAge(data.age) &&
+        (!isEditing ||
+          (data.age ?? '') !==
+            (existingCustomer?.age !== undefined ? String(existingCustomer.age) : ''))
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Age must be a whole number between 16 and 100.',
+          path: ['age'],
+        });
+      }
+
+      if (data.passportNumber !== undefined && data.passportNumber !== '') {
+        if (data.passportNumber.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Passport number cannot contain only spaces.',
+            path: ['passportNumber'],
+          });
+        } else if (
+          (!isEditing ||
+            data.passportNumber.trim() !== (existingCustomer?.passportNumber ?? '').trim()) &&
+          !isValidOptionalPassport(data.passportNumber)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Passport number must be 4–20 letters/digits (hyphens allowed).',
+            path: ['passportNumber'],
+          });
+        }
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.notes)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Case notes cannot contain only spaces.',
+          path: ['notes'],
+        });
+      }
+    });
+}
+
+type CustomerFormValues = z.infer<ReturnType<typeof buildCustomerSchema>>;
 
 function maskPassportValue(raw: string): string {
   const cleaned = raw.trim();
@@ -172,6 +291,8 @@ export function CustomerFormDialog({
     return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
   }, [isClient, customers]);
 
+  const customerSchema = useMemo(() => buildCustomerSchema(customer), [customer]);
+
   const {
     register,
     control,
@@ -222,6 +343,7 @@ export function CustomerFormDialog({
     key: string;
     match: RemoteContactDuplicateMatch | null;
   } | null>(null);
+  const [checkedRemoteKey, setCheckedRemoteKey] = useState<string>('');
 
   const watchedPhone = useWatch({ control, name: 'phone' });
   const watchedEmail = useWatch({ control, name: 'email' });
@@ -276,26 +398,33 @@ export function CustomerFormDialog({
     emailCollision || phoneCollision || remoteEmailMatch || remotePhoneMatch
   );
 
+  const normWatchedEmail = normalizeEmail(watchedEmail);
+  const normWatchedPhone = normalizePhoneNumber(watchedPhone ?? '');
+  const emailChangedForCheck =
+    Boolean(normWatchedEmail) &&
+    (!customer || normWatchedEmail !== normalizeEmail(customer.email));
+  const phoneChangedForCheck =
+    normWatchedPhone.length >= 6 &&
+    (!customer || normWatchedPhone !== normalizePhoneNumber(customer.phone));
+  const queryEmailForRemote = emailChangedForCheck && !emailCollision ? watchedEmail : undefined;
+  const queryPhoneForRemote = phoneChangedForCheck && !phoneCollision ? watchedPhone : undefined;
+  const currentRemoteCheckKey =
+    open && (queryEmailForRemote || queryPhoneForRemote)
+      ? `${currentSubmitKey}:${Boolean(queryEmailForRemote)}:${Boolean(queryPhoneForRemote)}`
+      : '';
+  const isCheckingDuplicates = Boolean(
+    currentRemoteCheckKey && checkedRemoteKey !== currentRemoteCheckKey
+  );
+
   // Live cross-RLS check so Employees see duplicate warnings before clicking Save
   useEffect(() => {
-    if (!open) return;
-    const normEmail = normalizeEmail(watchedEmail);
-    const normPhone = normalizePhoneNumber(watchedPhone ?? '');
-    const emailChanged =
-      Boolean(normEmail) && (!customer || normEmail !== normalizeEmail(customer.email));
-    const phoneChanged =
-      normPhone.length >= 6 &&
-      (!customer || normPhone !== normalizePhoneNumber(customer.phone));
-
-    const queryEmail = emailChanged && !emailCollision ? watchedEmail : undefined;
-    const queryPhone = phoneChanged && !phoneCollision ? watchedPhone : undefined;
-    if (!queryEmail && !queryPhone) return;
+    if (!currentRemoteCheckKey) return;
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void checkRemoteContactDuplicate(supabase, {
-        email: queryEmail,
-        phone: queryPhone,
+        email: queryEmailForRemote,
+        phone: queryPhoneForRemote,
         excludeCustomerId: customer?.id,
         excludeLeadId: customer?.sourceLeadId || undefined,
       }).then((res) => {
@@ -306,6 +435,7 @@ export function CustomerFormDialog({
         if (res.phoneMatch) {
           setRemotePhoneState({ key: currentPhoneKey, match: res.phoneMatch });
         }
+        setCheckedRemoteKey(currentRemoteCheckKey);
       });
     }, 300);
 
@@ -314,12 +444,10 @@ export function CustomerFormDialog({
       window.clearTimeout(timer);
     };
   }, [
-    open,
-    watchedEmail,
-    watchedPhone,
+    currentRemoteCheckKey,
+    queryEmailForRemote,
+    queryPhoneForRemote,
     customer,
-    emailCollision,
-    phoneCollision,
     supabase,
     currentEmailKey,
     currentPhoneKey,
@@ -513,12 +641,7 @@ export function CustomerFormDialog({
   const effectivePhoneAlert = phoneCollision ?? remotePhoneMatch;
 
   const handleOpenDuplicateMatch = (
-    match:
-      | {
-          entityType: 'Lead' | 'Client';
-          id: string | null;
-        }
-      | RemoteContactDuplicateMatch
+    match: DuplicateSummaryEntry | RemoteContactDuplicateMatch
   ) => {
     if (!match.id) return;
     if (match.entityType === 'Client') {
@@ -594,10 +717,18 @@ export function CustomerFormDialog({
                   field="email"
                   entityType={effectiveEmailAlert.entityType}
                   fullName={effectiveEmailAlert.fullName}
+                  recordId={effectiveEmailAlert.id}
+                  recordCode={
+                    'clientCode' in effectiveEmailAlert
+                      ? effectiveEmailAlert.clientCode
+                      : effectiveEmailAlert.entityType === 'Client'
+                        ? effectiveEmailAlert.secondaryLabel
+                        : null
+                  }
                   secondaryLabel={
                     'secondaryLabel' in effectiveEmailAlert
                       ? `${effectiveEmailAlert.secondaryLabel} · ${getCounsellorName(effectiveEmailAlert.assignedCounsellorId)}`
-                      : effectiveEmailAlert.clientCode || effectiveEmailAlert.stageOrStatus
+                      : effectiveEmailAlert.stageOrStatus
                   }
                   canView={'canView' in effectiveEmailAlert ? effectiveEmailAlert.canView : true}
                   onView={
@@ -616,10 +747,18 @@ export function CustomerFormDialog({
                   field="phone"
                   entityType={effectivePhoneAlert.entityType}
                   fullName={effectivePhoneAlert.fullName}
+                  recordId={effectivePhoneAlert.id}
+                  recordCode={
+                    'clientCode' in effectivePhoneAlert
+                      ? effectivePhoneAlert.clientCode
+                      : effectivePhoneAlert.entityType === 'Client'
+                        ? effectivePhoneAlert.secondaryLabel
+                        : null
+                  }
                   secondaryLabel={
                     'secondaryLabel' in effectivePhoneAlert
                       ? `${effectivePhoneAlert.secondaryLabel} · ${getCounsellorName(effectivePhoneAlert.assignedCounsellorId)}`
-                      : effectivePhoneAlert.clientCode || effectivePhoneAlert.stageOrStatus
+                      : effectivePhoneAlert.stageOrStatus
                   }
                   canView={'canView' in effectivePhoneAlert ? effectivePhoneAlert.canView : true}
                   onView={
@@ -736,7 +875,7 @@ export function CustomerFormDialog({
               />
             </FormField>
 
-            <FormField label="Client Age" htmlFor="cust-age">
+            <FormField label="Client Age" htmlFor="cust-age" error={errors.age?.message}>
               <Input
                 id="cust-age"
                 type="number"
@@ -921,17 +1060,58 @@ export function CustomerFormDialog({
           </FormField>
 
           <DuplicateSummaryBanner
-            emailMatch={effectiveEmailAlert}
-            phoneMatch={effectivePhoneAlert}
+            emailMatch={
+              effectiveEmailAlert
+                ? {
+                    entityType: effectiveEmailAlert.entityType,
+                    id: effectiveEmailAlert.id,
+                    fullName: effectiveEmailAlert.fullName,
+                    recordCode:
+                      'clientCode' in effectiveEmailAlert
+                        ? effectiveEmailAlert.clientCode
+                        : effectiveEmailAlert.entityType === 'Client'
+                          ? effectiveEmailAlert.secondaryLabel
+                          : null,
+                  }
+                : null
+            }
+            phoneMatch={
+              effectivePhoneAlert
+                ? {
+                    entityType: effectivePhoneAlert.entityType,
+                    id: effectivePhoneAlert.id,
+                    fullName: effectivePhoneAlert.fullName,
+                    recordCode:
+                      'clientCode' in effectivePhoneAlert
+                        ? effectivePhoneAlert.clientCode
+                        : effectivePhoneAlert.entityType === 'Client'
+                          ? effectivePhoneAlert.secondaryLabel
+                          : null,
+                  }
+                : null
+            }
             onViewMatch={handleOpenDuplicateMatch}
           />
+
+          {isCheckingDuplicates && (
+            <p className="text-[11px] text-slate-500">
+              Checking existing Leads and Clients for duplicates...
+            </p>
+          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting || isDuplicateCollision}>
-              {isEditing ? 'Save Changes' : 'Add Client'}
+            <Button
+              type="submit"
+              disabled={isSubmitting || isDuplicateCollision || isCheckingDuplicates}
+            >
+              {isCheckingDuplicates
+                ? 'Checking...'
+                : isEditing
+                  ? 'Save Changes'
+                  : 'Add Client'}
             </Button>
           </DialogFooter>
         </form>

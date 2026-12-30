@@ -85,7 +85,7 @@ export interface EmployeeDailyReportRow {
 export function isValidPersonName(name?: string): boolean {
   const trimmed = (name ?? '').trim();
   if (trimmed.length < 2) return false;
-  return /^[\p{L}]+(?:[\s'’-]+[\p{L}]+)*$/u.test(trimmed);
+  return /^[\p{L}]+(?:[\s.'’-]+[\p{L}]+)*\.?$/u.test(trimmed);
 }
 
 export function isValidOptionalCity(city?: string): boolean {
@@ -94,6 +94,29 @@ export function isValidOptionalCity(city?: string): boolean {
   if (trimmed.length === 0) return false;
   if (trimmed.length < 2) return false;
   return /^[\p{L}]+(?:[\s.'’,-]+[\p{L}]+)*\.?$/u.test(trimmed);
+}
+
+export function isValidOptionalNationality(val?: string): boolean {
+  if (val === undefined || val === '') return true;
+  const trimmed = val.trim();
+  if (trimmed.length < 2) return false;
+  return /^[\p{L}]+(?:[\s.'’-]+[\p{L}]+)*$/u.test(trimmed);
+}
+
+export function isValidOptionalAge(val?: string): boolean {
+  if (val === undefined || val === '') return true;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (!/^\d{1,3}$/.test(trimmed)) return false;
+  const num = Number(trimmed);
+  return num >= 16 && num <= 100;
+}
+
+export function isValidOptionalPassport(val?: string): boolean {
+  if (val === undefined || val === '') return true;
+  const trimmed = val.trim();
+  if (trimmed.length < 4 || trimmed.length > 20) return false;
+  return /^(?:\*{4}[A-Za-z0-9]{1,8}|[A-Za-z0-9][A-Za-z0-9-]{3,19})$/.test(trimmed);
 }
 
 export function isValidOptionalTextNoWhitespaceOnly(val?: string): boolean {
@@ -263,9 +286,11 @@ export function isValidPhoneNumber(phone: string): boolean {
   const trimmed = phone.trim();
   if (!trimmed) return false;
   if (!/^(?:\+\s*)?[\d\s().-]+$/.test(trimmed)) return false;
-  const digits = trimmed.replace(/\D/g, '');
-  if (digits.length < 7 || digits.length > 20) return false;
-  if (/^0+$/.test(digits)) return false;
+  const rawDigits = trimmed.replace(/\D/g, '');
+  if (rawDigits.length < 7 || rawDigits.length > 15) return false;
+  if (/^0+$/.test(rawDigits)) return false;
+  const normalizedDigits = normalizePhoneNumber(trimmed);
+  if (normalizedDigits.length < 7 || normalizedDigits.length > 15) return false;
   return true;
 }
 

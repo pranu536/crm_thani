@@ -1,29 +1,44 @@
 'use client';
 
 import { AlertTriangle, ExternalLink } from 'lucide-react';
+import type { DuplicateEntityType } from '@/lib/contact-duplicate-rpc';
 
 export interface DuplicateContactAlertProps {
-  field: 'email' | 'phone';
-  entityType: 'Lead' | 'Client';
+  field: 'email' | 'loginEmail' | 'phone';
+  entityType: DuplicateEntityType;
   fullName: string;
+  recordId?: string | null;
+  recordCode?: string | null;
   secondaryLabel?: string | null;
   canView?: boolean;
   onView?: () => void;
+}
+
+function getCollectionName(entityType: DuplicateEntityType): string {
+  if (entityType === 'Client') return 'Clients';
+  if (entityType === 'Employee') return 'Employees';
+  return 'Leads';
 }
 
 export function DuplicateContactAlert({
   field,
   entityType,
   fullName,
+  recordId,
+  recordCode,
   secondaryLabel,
   canView = true,
   onView,
 }: DuplicateContactAlertProps) {
-  const collection = entityType === 'Client' ? 'Clients' : 'Leads';
+  const collection = getCollectionName(entityType);
   const headline =
-    field === 'email'
-      ? 'This email address already exists. Please check the existing record.'
-      : 'This phone number already exists. Please check the existing record.';
+    field === 'phone'
+      ? `This phone number already exists in ${collection}.`
+      : field === 'loginEmail'
+        ? `This login email address already exists in ${collection}.`
+        : `This email address already exists in ${collection}.`;
+
+  const displayId = recordCode || recordId;
 
   return (
     <div
@@ -35,12 +50,13 @@ export function DuplicateContactAlert({
         <div className="min-w-0 flex-1 space-y-1">
           <p className="font-semibold text-red-900">{headline}</p>
           <p className="text-red-800">
-            A record with these details already exists in {collection}:{' '}
-            <span className="font-semibold">{fullName}</span>
-            {secondaryLabel ? (
-              <span className="text-red-700"> ({secondaryLabel})</span>
+            Existing {entityType}: <span className="font-semibold">{fullName}</span>
+            {displayId ? (
+              <span className="font-mono text-[11px] text-red-700"> (ID: {displayId})</span>
             ) : null}
-            .
+            {secondaryLabel ? (
+              <span className="text-red-700"> · {secondaryLabel}</span>
+            ) : null}
           </p>
           {onView ? (
             <button
@@ -63,21 +79,29 @@ export function DuplicateContactAlert({
 }
 
 export interface DuplicateSummaryEntry {
-  entityType: 'Lead' | 'Client';
+  entityType: DuplicateEntityType;
   id: string | null;
   fullName: string;
+  recordCode?: string | null;
 }
 
 export function DuplicateSummaryBanner({
   emailMatch,
+  loginEmailMatch,
   phoneMatch,
   onViewMatch,
 }: {
   emailMatch: DuplicateSummaryEntry | null;
+  loginEmailMatch?: DuplicateSummaryEntry | null;
   phoneMatch: DuplicateSummaryEntry | null;
   onViewMatch: (match: DuplicateSummaryEntry) => void;
 }) {
-  if (!emailMatch && !phoneMatch) return null;
+  if (!emailMatch && !loginEmailMatch && !phoneMatch) return null;
+
+  const entries: Array<{ label: string; item: DuplicateSummaryEntry }> = [];
+  if (emailMatch) entries.push({ label: 'Email', item: emailMatch });
+  if (loginEmailMatch) entries.push({ label: 'Login Email', item: loginEmailMatch });
+  if (phoneMatch) entries.push({ label: 'Phone', item: phoneMatch });
 
   return (
     <div
@@ -87,44 +111,31 @@ export function DuplicateSummaryBanner({
       <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
       <div className="space-y-0.5">
         <p className="font-semibold">
-          Save blocked: duplicate contact details found.
+          Save blocked: a record with these contact details already exists.
         </p>
-        {emailMatch && (
-          <p>
-            Email matches existing {emailMatch.entityType}:{' '}
-            <strong>{emailMatch.fullName}</strong>
-            {emailMatch.id && (
-              <>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={() => onViewMatch(emailMatch)}
-                  className="font-semibold underline underline-offset-2"
-                >
-                  View {emailMatch.entityType}
-                </button>
-              </>
-            )}
-          </p>
-        )}
-        {phoneMatch && (
-          <p>
-            Phone matches existing {phoneMatch.entityType}:{' '}
-            <strong>{phoneMatch.fullName}</strong>
-            {phoneMatch.id && (
-              <>
-                {' · '}
-                <button
-                  type="button"
-                  onClick={() => onViewMatch(phoneMatch)}
-                  className="font-semibold underline underline-offset-2"
-                >
-                  View {phoneMatch.entityType}
-                </button>
-              </>
-            )}
-          </p>
-        )}
+        {entries.map(({ label, item }) => {
+          const displayId = item.recordCode || item.id;
+          return (
+            <p key={label}>
+              {label} matches existing {item.entityType}: <strong>{item.fullName}</strong>
+              {displayId ? (
+                <span className="font-mono text-[11px]"> (ID: {displayId})</span>
+              ) : null}
+              {item.id && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    onClick={() => onViewMatch(item)}
+                    className="font-semibold underline underline-offset-2"
+                  >
+                    View {item.entityType}
+                  </button>
+                </>
+              )}
+            </p>
+          );
+        })}
       </div>
     </div>
   );

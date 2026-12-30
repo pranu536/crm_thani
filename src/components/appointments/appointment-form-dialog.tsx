@@ -1,14 +1,18 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { CalendarDays } from 'lucide-react';
+import { AlertTriangle, CalendarDays } from 'lucide-react';
 import type { Appointment, AppointmentStatus, AppointmentType } from '@/types';
 import { APPOINTMENT_STATUSES, APPOINTMENT_TYPES } from '@/lib/constants';
-import { isValidFlexibleTime } from '@/lib/followup-analytics';
+import {
+  isValidDateString,
+  isValidFlexibleTime,
+  isValidOptionalTextNoWhitespaceOnly,
+} from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -33,7 +37,11 @@ import { FormField } from '@/components/shared/form-field';
 const appointmentSchema = z.object({
   customerId: z.string().min(1, 'Select a client'),
   counsellorId: z.string().min(1, 'Select an employee'),
-  date: z.string().min(1, 'Date is required'),
+  date: z
+    .string()
+    .trim()
+    .min(1, 'Date is required')
+    .refine(isValidDateString, 'Enter a valid appointment date'),
   time: z
     .string()
     .trim()
@@ -42,7 +50,10 @@ const appointmentSchema = z.object({
   type: z.enum(APPOINTMENT_TYPES as [AppointmentType, ...AppointmentType[]]),
   locationOrLink: z.string().trim().min(2, 'Location or meeting link is required'),
   status: z.enum(APPOINTMENT_STATUSES as [AppointmentStatus, ...AppointmentStatus[]]),
-  notes: z.string().optional(),
+  notes: z
+    .string()
+    .refine(isValidOptionalTextNoWhitespaceOnly, 'Notes cannot contain only spaces')
+    .optional(),
 });
 
 type AppointmentFormValues = z.infer<typeof appointmentSchema>;
@@ -70,6 +81,7 @@ export function AppointmentFormDialog({
   } = useCRM();
   const isEditing = Boolean(appointment);
   const missingPrerequisites = customers.length === 0 || counsellors.length === 0;
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     register,
@@ -130,12 +142,14 @@ export function AppointmentFormDialog({
   ]);
 
   const onSubmit = async (values: AppointmentFormValues) => {
+    setSubmitError(null);
     const customer = customers.find((c) => c.id === values.customerId);
     const counsellor = counsellors.find((c) => c.id === values.counsellorId);
     if (!customer || !counsellor) return;
 
     const payload = {
       ...values,
+      locationOrLink: values.locationOrLink.trim(),
       customerName: customer.fullName,
       counsellorName: counsellor.name,
       notes: values.notes?.trim() ?? '',
@@ -151,12 +165,18 @@ export function AppointmentFormDialog({
       }
       onOpenChange(false);
     } catch (err) {
-      onSaved(err instanceof Error ? err.message : 'Unable to save appointment.');
+      setSubmitError(err instanceof Error ? err.message : 'Unable to save appointment.');
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setSubmitError(null);
+        onOpenChange(nextOpen);
+      }}
+    >
       <DialogContent className="sm:max-w-[600px]">
         <DialogHeader>
           <DialogTitle>
@@ -197,6 +217,15 @@ export function AppointmentFormDialog({
           </div>
         ) : (
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+            {submitError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+              >
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                <span>{submitError}</span>
+              </div>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField label="Client" required error={errors.customerId?.message}>
                 <Controller
@@ -320,7 +349,7 @@ export function AppointmentFormDialog({
               />
             </FormField>
 
-            <FormField label="Notes" htmlFor="apt-notes">
+            <FormField label="Notes" htmlFor="apt-notes" error={errors.notes?.message}>
               <Textarea
                 id="apt-notes"
                 placeholder="Agenda items or documents to prepare..."

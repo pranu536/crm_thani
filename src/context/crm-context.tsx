@@ -46,7 +46,9 @@ import {
 } from '@/lib/document-numbering';
 import {
   checkRemoteContactDuplicate,
+  checkRemoteEmployeeDuplicate,
   firstDuplicateErrorMessage,
+  formatContactDuplicateError,
 } from '@/lib/contact-duplicate-rpc';
 import {
   findCrossEntityContactDuplicates,
@@ -1654,10 +1656,27 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     );
     if (existingDup) {
       throw new Error(
-        existingDup.matchedBy === 'phone'
-          ? `This phone number is already registered to employee "${existingDup.counsellor.name}".`
-          : `This email address is already registered to employee "${existingDup.counsellor.name}".`
+        formatContactDuplicateError(existingDup.matchedBy, {
+          entityType: 'Employee',
+          fullName: existingDup.counsellor.name,
+          id: existingDup.counsellor.id,
+          clientCode: existingDup.counsellor.account?.accountId ?? null,
+        })
       );
+    }
+    const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
+      email: input.email,
+      loginEmail: input.enableLogin ? input.loginEmail || input.email : undefined,
+      phone: input.phone,
+    });
+    if (remoteDup.emailMatch) {
+      throw new Error(formatContactDuplicateError('email', remoteDup.emailMatch));
+    }
+    if (remoteDup.loginEmailMatch) {
+      throw new Error(formatContactDuplicateError('loginEmail', remoteDup.loginEmailMatch));
+    }
+    if (remoteDup.phoneMatch) {
+      throw new Error(formatContactDuplicateError('phone', remoteDup.phoneMatch));
     }
     const res = await fetch('/api/admin/employees', {
       method: 'POST',
@@ -1691,8 +1710,20 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
           const dup = findDuplicateCounsellor({ phone: input.phone }, counsellors, id);
           if (dup) {
             throw new Error(
-              `This phone number is already registered to employee "${dup.counsellor.name}".`
+              formatContactDuplicateError('phone', {
+                entityType: 'Employee',
+                fullName: dup.counsellor.name,
+                id: dup.counsellor.id,
+                clientCode: dup.counsellor.account?.accountId ?? null,
+              })
             );
+          }
+          const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
+            phone: input.phone,
+            excludeCounsellorId: id,
+          });
+          if (remoteDup.phoneMatch) {
+            throw new Error(formatContactDuplicateError('phone', remoteDup.phoneMatch));
           }
         }
       }
@@ -1704,8 +1735,20 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         const dup = findDuplicateCounsellor({ email: input.email }, counsellors, id);
         if (dup) {
           throw new Error(
-            `This email address is already registered to employee "${dup.counsellor.name}".`
+            formatContactDuplicateError('email', {
+              entityType: 'Employee',
+              fullName: dup.counsellor.name,
+              id: dup.counsellor.id,
+              clientCode: dup.counsellor.account?.accountId ?? null,
+            })
           );
+        }
+        const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
+          email: input.email,
+          excludeCounsellorId: id,
+        });
+        if (remoteDup.emailMatch) {
+          throw new Error(formatContactDuplicateError('email', remoteDup.emailMatch));
         }
       }
     }

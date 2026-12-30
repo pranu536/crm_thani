@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { ContactDuplicateResult } from '@/lib/followup-analytics';
 
+export type DuplicateEntityType = 'Lead' | 'Client' | 'Employee';
+
 export interface RemoteContactDuplicateMatch {
   entityType: 'Lead' | 'Client';
   id: string | null;
@@ -15,16 +17,50 @@ export interface RemoteContactDuplicateResult {
   phoneMatch: RemoteContactDuplicateMatch | null;
 }
 
+export interface RemoteEmployeeDuplicateMatch {
+  entityType: 'Employee';
+  matchField: 'email' | 'loginEmail' | 'phone';
+  id: string;
+  fullName: string;
+  accountCode: string | null;
+  specialization: string | null;
+}
+
+export interface RemoteEmployeeDuplicateResult {
+  emailMatch: RemoteEmployeeDuplicateMatch | null;
+  loginEmailMatch: RemoteEmployeeDuplicateMatch | null;
+  phoneMatch: RemoteEmployeeDuplicateMatch | null;
+}
+
+function collectionLabel(entityType: DuplicateEntityType): string {
+  if (entityType === 'Client') return 'Clients';
+  if (entityType === 'Employee') return 'Employees';
+  return 'Leads';
+}
+
 export function formatContactDuplicateError(
-  field: 'email' | 'phone',
-  match: { entityType: 'Lead' | 'Client'; fullName: string }
+  field: 'email' | 'loginEmail' | 'phone',
+  match: {
+    entityType: DuplicateEntityType;
+    fullName: string;
+    id?: string | null;
+    clientCode?: string | null;
+    accountCode?: string | null;
+    secondaryLabel?: string | null;
+  }
 ): string {
-  const collection = match.entityType === 'Client' ? 'Clients' : 'Leads';
-  const headline =
-    field === 'email'
-      ? 'This email address already exists. Please check the existing record.'
-      : 'This phone number already exists. Please check the existing record.';
-  return `${headline} A record with these details already exists in ${collection} (${match.fullName}).`;
+  const collection = collectionLabel(match.entityType);
+  const fieldLabel =
+    field === 'phone'
+      ? 'This phone number'
+      : field === 'loginEmail'
+        ? 'This login email address'
+        : 'This email address';
+  const refTag = match.clientCode || match.accountCode || match.id;
+  const details = refTag
+    ? `${match.fullName} · ${match.entityType} ID: ${refTag}`
+    : match.fullName;
+  return `${fieldLabel} already exists in ${collection} (${details}).`;
 }
 
 export function firstDuplicateErrorMessage(
@@ -77,5 +113,42 @@ export async function checkRemoteContactDuplicate(
     };
   } catch {
     return { emailMatch: null, phoneMatch: null };
+  }
+}
+
+export async function checkRemoteEmployeeDuplicate(
+  supabase: SupabaseClient,
+  params: {
+    email?: string;
+    loginEmail?: string;
+    phone?: string;
+    excludeCounsellorId?: string;
+  }
+): Promise<RemoteEmployeeDuplicateResult> {
+  const email = params.email?.trim() || null;
+  const loginEmail = params.loginEmail?.trim() || null;
+  const phone = params.phone?.trim() || null;
+  if (!email && !loginEmail && !phone) {
+    return { emailMatch: null, loginEmailMatch: null, phoneMatch: null };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('check_employee_duplicate', {
+      p_email: email,
+      p_login_email: loginEmail,
+      p_phone: phone,
+      p_exclude_counsellor_id: params.excludeCounsellorId ?? null,
+    });
+    if (error || !data || typeof data !== 'object') {
+      return { emailMatch: null, loginEmailMatch: null, phoneMatch: null };
+    }
+    const parsed = data as Partial<RemoteEmployeeDuplicateResult>;
+    return {
+      emailMatch: parsed.emailMatch ?? null,
+      loginEmailMatch: parsed.loginEmailMatch ?? null,
+      phoneMatch: parsed.phoneMatch ?? null,
+    };
+  } catch {
+    return { emailMatch: null, loginEmailMatch: null, phoneMatch: null };
   }
 }

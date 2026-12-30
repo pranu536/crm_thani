@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertTriangle, ExternalLink, KeyRound, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
 import type { Counsellor, CounsellorStatus } from '@/types';
 import { COUNSELLOR_STATUSES } from '@/lib/constants';
 import {
@@ -14,10 +14,18 @@ import {
 import {
   findDuplicateCounsellor,
   isValidOptionalEmail,
+  isValidOptionalTextNoWhitespaceOnly,
+  isValidPersonName,
   isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
 } from '@/lib/followup-analytics';
+import {
+  checkRemoteEmployeeDuplicate,
+  formatContactDuplicateError,
+  type RemoteEmployeeDuplicateMatch,
+} from '@/lib/contact-duplicate-rpc';
+import { createClient } from '@/lib/supabase/client';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -38,41 +46,74 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import {
+  DuplicateContactAlert,
+  DuplicateSummaryBanner,
+  type DuplicateSummaryEntry,
+} from '@/components/shared/duplicate-contact-alert';
 import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-editor';
 
-const counsellorSchema = z.object({
-  name: z.string().trim().min(2, 'Employee name is required'),
-  email: z.string().trim().email('Enter a valid email address'),
-  phone: z
-    .string()
-    .trim()
-    .min(1, 'Phone number is required')
-    .refine(
-      isValidPhoneNumber,
-      'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only)'
-    ),
-  specialization: z.string().trim().min(2, 'Specialization is required'),
-  status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
-  targetConversions: z.number().int().min(1, 'Target must be at least 1').max(200),
-  enableLogin: z.boolean(),
-  loginEmail: z
-    .string()
-    .trim()
-    .refine(isValidOptionalEmail, 'Enter a valid login email address')
-    .optional(),
-  password: z.string().optional(),
-  permissions: z.record(
-    z.string(),
-    z.object({
-      view: z.boolean(),
-      create: z.boolean(),
-      edit: z.boolean(),
-      delete: z.boolean(),
+function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
+  const isEditing = Boolean(existingCounsellor);
+  return z
+    .object({
+      name: z.string().trim().min(2, 'Employee name is required'),
+      email: z.string().trim().email('Enter a valid email address'),
+      phone: z
+        .string()
+        .trim()
+        .min(1, 'Phone number is required')
+        .refine(
+          isValidPhoneNumber,
+          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
+        ),
+      specialization: z.string().trim().min(2, 'Specialization is required'),
+      status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
+      targetConversions: z
+        .number({ message: 'Enter a whole number between 1 and 200' })
+        .int('Conversion target must be a whole number')
+        .min(1, 'Target must be at least 1')
+        .max(200, 'Target cannot exceed 200'),
+      enableLogin: z.boolean(),
+      loginEmail: z
+        .string()
+        .trim()
+        .refine(isValidOptionalEmail, 'Enter a valid login email address')
+        .optional(),
+      password: z.string().optional(),
+      permissions: z.record(
+        z.string(),
+        z.object({
+          view: z.boolean(),
+          create: z.boolean(),
+          edit: z.boolean(),
+          delete: z.boolean(),
+        })
+      ),
     })
-  ),
-});
+    .superRefine((data, ctx) => {
+      const nameChanged =
+        !isEditing || data.name.trim() !== (existingCounsellor?.name ?? '').trim();
+      if (nameChanged && !isValidPersonName(data.name)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Employee name may contain only letters, spaces, hyphens (-), apostrophes (\'), and periods.',
+          path: ['name'],
+        });
+      }
 
-type CounsellorFormValues = z.infer<typeof counsellorSchema>;
+      if (!isValidOptionalTextNoWhitespaceOnly(data.specialization)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Specialization cannot contain only spaces.',
+          path: ['specialization'],
+        });
+      }
+    });
+}
+
+type CounsellorFormValues = z.infer<ReturnType<typeof buildCounsellorSchema>>;
 
 interface CounsellorFormDialogProps {
   open: boolean;
@@ -97,7 +138,23 @@ export function CounsellorFormDialog({
     updateCounsellor,
   } = useCRM();
   const isEditing = Boolean(counsellor);
+  const supabase = useMemo(() => createClient(), []);
+  const counsellorSchema = useMemo(() => buildCounsellorSchema(counsellor), [counsellor]);
+  const formInstanceKey = `${open ? 'open' : 'closed'}:${counsellor?.id ?? 'new'}`;
   const [accountError, setAccountError] = useState<string | null>(null);
+  const [remoteEmailState, setRemoteEmailState] = useState<{
+    key: string;
+    match: RemoteEmployeeDuplicateMatch | null;
+  } | null>(null);
+  const [remoteLoginEmailState, setRemoteLoginEmailState] = useState<{
+    key: string;
+    match: RemoteEmployeeDuplicateMatch | null;
+  } | null>(null);
+  const [remotePhoneState, setRemotePhoneState] = useState<{
+    key: string;
+    match: RemoteEmployeeDuplicateMatch | null;
+  } | null>(null);
+  const [checkedRemoteKey, setCheckedRemoteKey] = useState<string>('');
 
   const {
     register,
@@ -129,32 +186,185 @@ export function CounsellorFormDialog({
   const watchedPhone = useWatch({ control, name: 'phone' });
   const watchedLoginEmail = useWatch({ control, name: 'loginEmail' });
 
-  const duplicateMatch = useMemo(
-    () =>
-      findDuplicateCounsellor(
-        {
-          phone: watchedPhone,
-          email: watchedEmail,
-          loginEmail: enableLogin ? watchedLoginEmail : undefined,
-        },
-        counsellors,
-        counsellor?.id
-      ),
-    [watchedPhone, watchedEmail, watchedLoginEmail, enableLogin, counsellors, counsellor?.id]
+  const localDuplicateDetails = useMemo(() => {
+    const normPhone = normalizePhoneNumber(watchedPhone ?? '');
+    const normEmail = normalizeEmail(watchedEmail);
+    const normLogin = enableLogin ? normalizeEmail(watchedLoginEmail || watchedEmail) : '';
+
+    const emailChanged = !counsellor || normEmail !== normalizeEmail(counsellor.email);
+    const phoneChanged =
+      !counsellor || normPhone !== normalizePhoneNumber(counsellor.phone);
+    const prevLogin = counsellor
+      ? normalizeEmail(counsellor.account?.loginEmail || counsellor.email)
+      : '';
+    const loginChanged = Boolean(normLogin) && (!counsellor || normLogin !== prevLogin);
+
+    let emailMatch: Counsellor | null = null;
+    let loginEmailMatch: Counsellor | null = null;
+    let phoneMatch: Counsellor | null = null;
+
+    for (const c of counsellors) {
+      if (counsellor?.id && c.id === counsellor.id) continue;
+      const empEmail = normalizeEmail(c.email);
+      const empLogin = normalizeEmail(c.account?.loginEmail);
+      const empPhone = normalizePhoneNumber(c.phone);
+
+      if (emailChanged && normEmail && !emailMatch && (empEmail === normEmail || empLogin === normEmail)) {
+        emailMatch = c;
+      }
+      if (
+        loginChanged &&
+        normLogin &&
+        !loginEmailMatch &&
+        (empEmail === normLogin || empLogin === normLogin)
+      ) {
+        loginEmailMatch = c;
+      }
+      if (phoneChanged && normPhone.length >= 6 && !phoneMatch && empPhone === normPhone) {
+        phoneMatch = c;
+      }
+    }
+
+    return { emailMatch, loginEmailMatch, phoneMatch };
+  }, [watchedPhone, watchedEmail, watchedLoginEmail, enableLogin, counsellors, counsellor]);
+
+  const currentEmailKey = `${formInstanceKey}:${normalizeEmail(watchedEmail)}`;
+  const currentLoginKey = `${formInstanceKey}:${enableLogin ? normalizeEmail(watchedLoginEmail || watchedEmail) : ''}`;
+  const currentPhoneKey = `${formInstanceKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
+  const remoteEmailMatch =
+    remoteEmailState?.key === currentEmailKey ? remoteEmailState.match : null;
+  const remoteLoginEmailMatch =
+    remoteLoginEmailState?.key === currentLoginKey ? remoteLoginEmailState.match : null;
+  const remotePhoneMatch =
+    remotePhoneState?.key === currentPhoneKey ? remotePhoneState.match : null;
+
+  const effectiveEmailMatch = localDuplicateDetails.emailMatch
+    ? {
+        entityType: 'Employee' as const,
+        id: localDuplicateDetails.emailMatch.id,
+        fullName: localDuplicateDetails.emailMatch.name,
+        recordCode: localDuplicateDetails.emailMatch.account?.accountId ?? null,
+        secondaryLabel: localDuplicateDetails.emailMatch.specialization,
+      }
+    : remoteEmailMatch
+      ? {
+          entityType: 'Employee' as const,
+          id: remoteEmailMatch.id,
+          fullName: remoteEmailMatch.fullName,
+          recordCode: remoteEmailMatch.accountCode,
+          secondaryLabel: remoteEmailMatch.specialization,
+        }
+      : null;
+
+  const effectiveLoginEmailMatch = localDuplicateDetails.loginEmailMatch
+    ? {
+        entityType: 'Employee' as const,
+        id: localDuplicateDetails.loginEmailMatch.id,
+        fullName: localDuplicateDetails.loginEmailMatch.name,
+        recordCode: localDuplicateDetails.loginEmailMatch.account?.accountId ?? null,
+        secondaryLabel: localDuplicateDetails.loginEmailMatch.specialization,
+      }
+    : remoteLoginEmailMatch
+      ? {
+          entityType: 'Employee' as const,
+          id: remoteLoginEmailMatch.id,
+          fullName: remoteLoginEmailMatch.fullName,
+          recordCode: remoteLoginEmailMatch.accountCode,
+          secondaryLabel: remoteLoginEmailMatch.specialization,
+        }
+      : null;
+
+  const effectivePhoneMatch = localDuplicateDetails.phoneMatch
+    ? {
+        entityType: 'Employee' as const,
+        id: localDuplicateDetails.phoneMatch.id,
+        fullName: localDuplicateDetails.phoneMatch.name,
+        recordCode: localDuplicateDetails.phoneMatch.account?.accountId ?? null,
+        secondaryLabel: localDuplicateDetails.phoneMatch.specialization,
+      }
+    : remotePhoneMatch
+      ? {
+          entityType: 'Employee' as const,
+          id: remotePhoneMatch.id,
+          fullName: remotePhoneMatch.fullName,
+          recordCode: remotePhoneMatch.accountCode,
+          secondaryLabel: remotePhoneMatch.specialization,
+        }
+      : null;
+
+  const isDuplicateCollision = Boolean(
+    effectiveEmailMatch || effectiveLoginEmailMatch || effectivePhoneMatch
   );
 
-  const isDuplicateCollision = useMemo(() => {
-    if (!duplicateMatch) return false;
-    if (!counsellor) return true;
-    if (duplicateMatch.matchedBy === 'phone') {
-      return normalizePhoneNumber(watchedPhone ?? '') !== normalizePhoneNumber(counsellor.phone);
-    }
-    if (duplicateMatch.matchedBy === 'email') {
-      return normalizeEmail(watchedEmail) !== normalizeEmail(counsellor.email);
-    }
-    const prevLogin = normalizeEmail(counsellor.account?.loginEmail || counsellor.email);
-    return normalizeEmail(watchedLoginEmail) !== prevLogin;
-  }, [duplicateMatch, counsellor, watchedPhone, watchedEmail, watchedLoginEmail]);
+  const normEmailVal = normalizeEmail(watchedEmail);
+  const normLoginVal = enableLogin ? normalizeEmail(watchedLoginEmail || watchedEmail) : '';
+  const normPhoneVal = normalizePhoneNumber(watchedPhone ?? '');
+  const queryEmail =
+    normEmailVal &&
+    (!counsellor || normEmailVal !== normalizeEmail(counsellor.email)) &&
+    !localDuplicateDetails.emailMatch
+      ? watchedEmail
+      : undefined;
+  const queryLoginEmail =
+    normLoginVal &&
+    (!counsellor ||
+      normLoginVal !== normalizeEmail(counsellor.account?.loginEmail || counsellor.email)) &&
+      !localDuplicateDetails.loginEmailMatch
+      ? normLoginVal
+      : undefined;
+  const queryPhone =
+    normPhoneVal.length >= 6 &&
+    (!counsellor || normPhoneVal !== normalizePhoneNumber(counsellor.phone)) &&
+    !localDuplicateDetails.phoneMatch
+      ? watchedPhone
+      : undefined;
+  const currentRemoteCheckKey =
+    open && (queryEmail || queryLoginEmail || queryPhone)
+      ? `${currentEmailKey}:${currentLoginKey}:${currentPhoneKey}`
+      : '';
+  const isCheckingDuplicates = Boolean(
+    currentRemoteCheckKey && checkedRemoteKey !== currentRemoteCheckKey
+  );
+
+  useEffect(() => {
+    if (!currentRemoteCheckKey) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void checkRemoteEmployeeDuplicate(supabase, {
+        email: queryEmail,
+        loginEmail: queryLoginEmail,
+        phone: queryPhone,
+        excludeCounsellorId: counsellor?.id,
+      }).then((res) => {
+        if (cancelled) return;
+        if (res.emailMatch) {
+          setRemoteEmailState({ key: currentEmailKey, match: res.emailMatch });
+        }
+        if (res.loginEmailMatch) {
+          setRemoteLoginEmailState({ key: currentLoginKey, match: res.loginEmailMatch });
+        }
+        if (res.phoneMatch) {
+          setRemotePhoneState({ key: currentPhoneKey, match: res.phoneMatch });
+        }
+        setCheckedRemoteKey(currentRemoteCheckKey);
+      });
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    currentRemoteCheckKey,
+    queryEmail,
+    queryLoginEmail,
+    queryPhone,
+    counsellor?.id,
+    supabase,
+    currentEmailKey,
+    currentLoginKey,
+    currentPhoneKey,
+  ]);
 
   useEffect(() => {
     if (errors.phone?.type === 'manual') clearErrors('phone');
@@ -230,21 +440,80 @@ export function CounsellorFormDialog({
         if (dup.matchedBy === 'phone') {
           setError('phone', {
             type: 'manual',
-            message: `This phone number is already registered to "${dup.counsellor.name}".`,
+            message: formatContactDuplicateError('phone', {
+              entityType: 'Employee',
+              fullName: dup.counsellor.name,
+              id: dup.counsellor.id,
+              clientCode: dup.counsellor.account?.accountId ?? null,
+            }),
           });
         } else if (dup.matchedBy === 'email') {
           setError('email', {
             type: 'manual',
-            message: `This email address is already registered to "${dup.counsellor.name}".`,
+            message: formatContactDuplicateError('email', {
+              entityType: 'Employee',
+              fullName: dup.counsellor.name,
+              id: dup.counsellor.id,
+              clientCode: dup.counsellor.account?.accountId ?? null,
+            }),
           });
         } else {
           setError('loginEmail', {
             type: 'manual',
-            message: `Login email "${resolvedLoginEmail}" is already linked to "${dup.counsellor.name}".`,
+            message: formatContactDuplicateError('loginEmail', {
+              entityType: 'Employee',
+              fullName: dup.counsellor.name,
+              id: dup.counsellor.id,
+              clientCode: dup.counsellor.account?.accountId ?? null,
+            }),
           });
         }
         return;
       }
+    }
+
+    const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
+      email:
+        !counsellor || normalizeEmail(values.email) !== normalizeEmail(counsellor.email)
+          ? values.email
+          : undefined,
+      loginEmail:
+        values.enableLogin &&
+        (!counsellor ||
+          resolvedLoginEmail !==
+            normalizeEmail(counsellor.account?.loginEmail || counsellor.email))
+          ? resolvedLoginEmail
+          : undefined,
+      phone:
+        !counsellor ||
+        normalizePhoneNumber(values.phone) !== normalizePhoneNumber(counsellor.phone)
+          ? values.phone
+          : undefined,
+      excludeCounsellorId: counsellor?.id,
+    });
+    if (remoteDup.emailMatch || remoteDup.loginEmailMatch || remoteDup.phoneMatch) {
+      if (remoteDup.emailMatch) {
+        setRemoteEmailState({ key: currentEmailKey, match: remoteDup.emailMatch });
+        setError('email', {
+          type: 'manual',
+          message: formatContactDuplicateError('email', remoteDup.emailMatch),
+        });
+      }
+      if (remoteDup.loginEmailMatch) {
+        setRemoteLoginEmailState({ key: currentLoginKey, match: remoteDup.loginEmailMatch });
+        setError('loginEmail', {
+          type: 'manual',
+          message: formatContactDuplicateError('loginEmail', remoteDup.loginEmailMatch),
+        });
+      }
+      if (remoteDup.phoneMatch) {
+        setRemotePhoneState({ key: currentPhoneKey, match: remoteDup.phoneMatch });
+        setError('phone', {
+          type: 'manual',
+          message: formatContactDuplicateError('phone', remoteDup.phoneMatch),
+        });
+      }
+      return;
     }
 
     if (values.enableLogin) {
@@ -291,6 +560,15 @@ export function CounsellorFormDialog({
     }
   };
 
+  const handleViewDuplicateEmployee = (match: DuplicateSummaryEntry) => {
+    if (!match.id || !onOpenExistingCounsellor) return;
+    const found = counsellors.find((c) => c.id === match.id);
+    if (found) {
+      onOpenChange(false);
+      onOpenExistingCounsellor(found);
+    }
+  };
+
   return (
     <Dialog
       open={open}
@@ -310,6 +588,15 @@ export function CounsellorFormDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          {accountError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{accountError}</span>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Full Name" htmlFor="cns-name" required error={errors.name?.message}>
               <Input id="cns-name" placeholder="Full name" {...register('name')} />
@@ -322,34 +609,26 @@ export function CounsellorFormDialog({
                 placeholder="employee@company.com"
                 {...register('email')}
               />
-              {duplicateMatch && duplicateMatch.matchedBy === 'email' && (
-                <div className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="font-semibold">This email address is already registered.</p>
-                      <p>
-                        Existing employee: <strong>{duplicateMatch.counsellor.name}</strong> ·{' '}
-                        {duplicateMatch.counsellor.email} ({duplicateMatch.counsellor.specialization})
-                      </p>
-                      {onOpenExistingCounsellor && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="mt-1 h-7 border-amber-300 bg-white text-xs dark:border-amber-700 dark:bg-slate-900"
-                          onClick={() => {
-                            onOpenChange(false);
-                            onOpenExistingCounsellor(duplicateMatch.counsellor);
-                          }}
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          View Existing Employee
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              {effectiveEmailMatch && (
+                <DuplicateContactAlert
+                  field="email"
+                  entityType="Employee"
+                  fullName={effectiveEmailMatch.fullName}
+                  recordId={effectiveEmailMatch.id}
+                  recordCode={effectiveEmailMatch.recordCode}
+                  secondaryLabel={effectiveEmailMatch.secondaryLabel}
+                  onView={
+                    effectiveEmailMatch.id && onOpenExistingCounsellor
+                      ? () =>
+                          handleViewDuplicateEmployee({
+                            entityType: 'Employee',
+                            id: effectiveEmailMatch.id,
+                            fullName: effectiveEmailMatch.fullName,
+                            recordCode: effectiveEmailMatch.recordCode,
+                          })
+                      : undefined
+                  }
+                />
               )}
             </FormField>
 
@@ -363,34 +642,26 @@ export function CounsellorFormDialog({
                       },
                     })}
                   />
-              {duplicateMatch && duplicateMatch.matchedBy === 'phone' && (
-                <div className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="font-semibold">This phone number is already registered.</p>
-                      <p>
-                        Existing employee: <strong>{duplicateMatch.counsellor.name}</strong> ·{' '}
-                        {duplicateMatch.counsellor.phone} ({duplicateMatch.counsellor.specialization})
-                      </p>
-                      {onOpenExistingCounsellor && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="mt-1 h-7 border-amber-300 bg-white text-xs dark:border-amber-700 dark:bg-slate-900"
-                          onClick={() => {
-                            onOpenChange(false);
-                            onOpenExistingCounsellor(duplicateMatch.counsellor);
-                          }}
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          View Existing Employee
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              {effectivePhoneMatch && (
+                <DuplicateContactAlert
+                  field="phone"
+                  entityType="Employee"
+                  fullName={effectivePhoneMatch.fullName}
+                  recordId={effectivePhoneMatch.id}
+                  recordCode={effectivePhoneMatch.recordCode}
+                  secondaryLabel={effectivePhoneMatch.secondaryLabel}
+                  onView={
+                    effectivePhoneMatch.id && onOpenExistingCounsellor
+                      ? () =>
+                          handleViewDuplicateEmployee({
+                            entityType: 'Employee',
+                            id: effectivePhoneMatch.id,
+                            fullName: effectivePhoneMatch.fullName,
+                            recordCode: effectivePhoneMatch.recordCode,
+                          })
+                      : undefined
+                  }
+                />
               )}
             </FormField>
 
@@ -478,6 +749,27 @@ export function CounsellorFormDialog({
                       },
                     })}
                   />
+                  {effectiveLoginEmailMatch && (
+                    <DuplicateContactAlert
+                      field="loginEmail"
+                      entityType="Employee"
+                      fullName={effectiveLoginEmailMatch.fullName}
+                      recordId={effectiveLoginEmailMatch.id}
+                      recordCode={effectiveLoginEmailMatch.recordCode}
+                      secondaryLabel={effectiveLoginEmailMatch.secondaryLabel}
+                      onView={
+                        effectiveLoginEmailMatch.id && onOpenExistingCounsellor
+                          ? () =>
+                              handleViewDuplicateEmployee({
+                                entityType: 'Employee',
+                                id: effectiveLoginEmailMatch.id,
+                                fullName: effectiveLoginEmailMatch.fullName,
+                                recordCode: effectiveLoginEmailMatch.recordCode,
+                              })
+                          : undefined
+                      }
+                    />
+                  )}
                 </FormField>
                 <FormField
                   label={counsellor?.account ? 'Reset Password (Optional)' : 'Password'}
@@ -541,12 +833,32 @@ export function CounsellorFormDialog({
             />
           </div>
 
+          <DuplicateSummaryBanner
+            emailMatch={effectiveEmailMatch}
+            loginEmailMatch={effectiveLoginEmailMatch}
+            phoneMatch={effectivePhoneMatch}
+            onViewMatch={handleViewDuplicateEmployee}
+          />
+
+          {isCheckingDuplicates && (
+            <p className="text-[11px] text-slate-500">
+              Checking existing Employees for duplicates...
+            </p>
+          )}
+
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting || isDuplicateCollision}>
-              {isEditing ? 'Save Changes' : 'Add Employee'}
+            <Button
+              type="submit"
+              disabled={isSubmitting || isDuplicateCollision || isCheckingDuplicates}
+            >
+              {isCheckingDuplicates
+                ? 'Checking...'
+                : isEditing
+                  ? 'Save Changes'
+                  : 'Add Employee'}
             </Button>
           </DialogFooter>
         </form>

@@ -2,6 +2,13 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createAdminClient, hasServiceRoleKey } from '@/lib/supabase/admin';
 import { verifyAdminCaller, upsertEmployeePermissionRows } from '@/lib/supabase/admin-auth';
+import {
+  isValidOptionalEmail,
+  isValidPersonName,
+  isValidPhoneNumber,
+  normalizeEmail,
+  normalizePhoneNumber,
+} from '@/lib/followup-analytics';
 import { getInitials } from '@/lib/utils';
 
 const permissionActionSchema = z.object({
@@ -12,14 +19,32 @@ const permissionActionSchema = z.object({
 });
 
 const createCounsellorSchema = z.object({
-  name: z.string().trim().min(2),
-  email: z.string().trim().email(),
-  phone: z.string().trim().min(6),
-  specialization: z.string().trim().min(2),
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Employee name is required')
+    .refine(
+      isValidPersonName,
+      'Employee name may contain only letters, spaces, hyphens, apostrophes, and periods'
+    ),
+  email: z.string().trim().email('Enter a valid email address'),
+  phone: z
+    .string()
+    .trim()
+    .min(1, 'Phone number is required')
+    .refine(
+      isValidPhoneNumber,
+      'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
+    ),
+  specialization: z.string().trim().min(2, 'Specialization is required'),
   status: z.enum(['Active', 'On Leave', 'Inactive']),
   targetConversions: z.number().int().min(1).max(500),
   enableLogin: z.boolean().default(false),
-  loginEmail: z.string().trim().optional(),
+  loginEmail: z
+    .string()
+    .trim()
+    .refine(isValidOptionalEmail, 'Enter a valid login email address')
+    .optional(),
   password: z.string().optional(),
   permissions: z.record(z.string(), permissionActionSchema).optional(),
 });
@@ -27,16 +52,63 @@ const createCounsellorSchema = z.object({
 const updateCounsellorSchema = z.object({
   id: z.string().uuid(),
   name: z.string().trim().min(2).optional(),
-  email: z.string().trim().email().optional(),
-  phone: z.string().trim().min(6).optional(),
+  email: z.string().trim().email('Enter a valid email address').optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine(
+      isValidPhoneNumber,
+      'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
+    )
+    .optional(),
   specialization: z.string().trim().min(2).optional(),
   status: z.enum(['Active', 'On Leave', 'Inactive']).optional(),
   targetConversions: z.number().int().min(1).max(500).optional(),
   enableLogin: z.boolean().optional(),
-  loginEmail: z.string().trim().optional(),
+  loginEmail: z
+    .string()
+    .trim()
+    .refine(isValidOptionalEmail, 'Enter a valid login email address')
+    .optional(),
   password: z.string().optional(),
   permissions: z.record(z.string(), permissionActionSchema).optional(),
 });
+
+async function checkEmployeeContactConflict(
+  supabase: Parameters<typeof upsertEmployeePermissionRows>[0],
+  params: {
+    email?: string | null;
+    loginEmail?: string | null;
+    phone?: string | null;
+    excludeId?: string | null;
+  }
+): Promise<string | null> {
+  const normEmail = normalizeEmail(params.email ?? undefined);
+  const normLogin = normalizeEmail(params.loginEmail ?? undefined);
+  const normPhone = normalizePhoneNumber(params.phone ?? '');
+
+  const { data: rows } = await supabase
+    .from('counsellors')
+    .select('id, name, email, login_email, phone');
+
+  for (const row of rows ?? []) {
+    if (params.excludeId && row.id === params.excludeId) continue;
+    const rowEmail = normalizeEmail(row.email ?? undefined);
+    const rowLogin = normalizeEmail(row.login_email ?? undefined);
+    const rowPhone = normalizePhoneNumber(row.phone ?? '');
+
+    if (normEmail && (rowEmail === normEmail || rowLogin === normEmail)) {
+      return `This email address already exists in Employees (${row.name} · ID: ${row.id}).`;
+    }
+    if (normLogin && (rowEmail === normLogin || rowLogin === normLogin)) {
+      return `This login email address already exists in Employees (${row.name} · ID: ${row.id}).`;
+    }
+    if (normPhone && normPhone.length >= 6 && rowPhone === normPhone) {
+      return `This phone number already exists in Employees (${row.name} · ID: ${row.id}).`;
+    }
+  }
+  return null;
+}
 
 export async function POST(request: Request) {
   try {
@@ -55,9 +127,18 @@ export async function POST(request: Request) {
     }
 
     const v = parsed.data;
-    const resolvedLoginEmail = (v.loginEmail?.trim() || v.email).toLowerCase();
+    const resolvedLoginEmail = normalizeEmail(v.loginEmail?.trim() || v.email);
     const password = v.password?.trim() ?? '';
     const accountActive = v.enableLogin && v.status !== 'Inactive';
+
+    const dupMsg = await checkEmployeeContactConflict(auth.supabase, {
+      email: v.email,
+      loginEmail: v.enableLogin ? resolvedLoginEmail : null,
+      phone: v.phone,
+    });
+    if (dupMsg) {
+      return NextResponse.json({ error: dupMsg }, { status: 409 });
+    }
 
     let createdUserId: string | null = null;
     let accountId: string | null = null;
@@ -189,6 +270,16 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Employee not found.' }, { status: 404 });
     }
 
+    if (v.name !== undefined && v.name.trim() !== existing.name.trim() && !isValidPersonName(v.name)) {
+      return NextResponse.json(
+        {
+          error:
+            'Employee name may contain only letters, spaces, hyphens, apostrophes, and periods.',
+        },
+        { status: 400 }
+      );
+    }
+
     const nextStatus = v.status ?? existing.status;
     const nextEnableLogin =
       v.enableLogin !== undefined
@@ -203,6 +294,32 @@ export async function PATCH(request: Request) {
       v.email ||
       existing.email
     ).toLowerCase();
+
+    const checkEmail =
+      v.email !== undefined && normalizeEmail(v.email) !== normalizeEmail(existing.email)
+        ? v.email
+        : null;
+    const checkLogin =
+      nextEnableLogin &&
+      nextLoginEmail !== normalizeEmail(existing.login_email || existing.email)
+        ? nextLoginEmail
+        : null;
+    const checkPhone =
+      v.phone !== undefined && normalizePhoneNumber(v.phone) !== normalizePhoneNumber(existing.phone)
+        ? v.phone
+        : null;
+
+    if (checkEmail || checkLogin || checkPhone) {
+      const dupMsg = await checkEmployeeContactConflict(auth.supabase, {
+        email: checkEmail,
+        loginEmail: checkLogin,
+        phone: checkPhone,
+        excludeId: v.id,
+      });
+      if (dupMsg) {
+        return NextResponse.json({ error: dupMsg }, { status: 409 });
+      }
+    }
 
     const trimmedPassword = v.password?.trim() ?? '';
     let nextUserId: string | null = existing.user_id;

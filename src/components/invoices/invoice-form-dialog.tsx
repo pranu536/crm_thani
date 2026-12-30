@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { AlertTriangle } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -19,21 +20,52 @@ import { Textarea } from '@/components/ui/textarea';
 import { FormField } from '@/components/shared/form-field';
 import { IMMIGRATION_SERVICES, INVOICE_STATUSES } from '@/lib/constants';
 import { formatDocumentNumberPreview } from '@/lib/document-numbering';
+import {
+  isValidDateString,
+  isValidOptionalTextNoWhitespaceOnly,
+} from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import type { ImmigrationServiceCategory, Invoice, InvoiceStatus } from '@/types';
 
-const invoiceSchema = z.object({
-  invoiceNumber: z.string().optional(),
-  customerId: z.string().min(1, 'Please select a client'),
-  sourceQuotationId: z.string().optional(),
-  serviceCategory: z.string().min(1, 'Select a service category'),
-  serviceDescription: z.string().min(3, 'Enter a service description'),
-  invoiceDate: z.string().min(1, 'Invoice date is required'),
-  dueDate: z.string().min(1, 'Due date is required'),
-  totalAmount: z.number().min(1, 'Total amount must be greater than 0'),
-  status: z.enum(['Paid', 'Partially Paid', 'Pending', 'Overdue']),
-  notes: z.string(),
-});
+const invoiceSchema = z
+  .object({
+    invoiceNumber: z.string().optional(),
+    customerId: z.string().min(1, 'Please select a client'),
+    sourceQuotationId: z.string().optional(),
+    serviceCategory: z.string().min(1, 'Select a service category'),
+    serviceDescription: z.string().trim().min(3, 'Enter a service description'),
+    invoiceDate: z
+      .string()
+      .trim()
+      .min(1, 'Invoice date is required')
+      .refine(isValidDateString, 'Enter a valid invoice date'),
+    dueDate: z
+      .string()
+      .trim()
+      .min(1, 'Due date is required')
+      .refine(isValidDateString, 'Enter a valid due date'),
+    totalAmount: z
+      .number({ message: 'Enter a valid amount greater than 0' })
+      .finite('Enter a valid amount')
+      .min(1, 'Total amount must be greater than 0'),
+    status: z.enum(['Paid', 'Partially Paid', 'Pending', 'Overdue']),
+    notes: z
+      .string()
+      .refine(isValidOptionalTextNoWhitespaceOnly, 'Notes cannot contain only spaces'),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      isValidDateString(data.invoiceDate) &&
+      isValidDateString(data.dueDate) &&
+      data.dueDate < data.invoiceDate
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Due date cannot be earlier than the invoice date.',
+        path: ['dueDate'],
+      });
+    }
+  });
 
 type InvoiceFormValues = z.infer<typeof invoiceSchema>;
 
@@ -62,6 +94,7 @@ export function InvoiceFormDialog({
     updateInvoice,
   } = useCRM();
   const isEditing = Boolean(editingInvoice);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const {
     register,
@@ -143,6 +176,7 @@ export function InvoiceFormDialog({
   // const handleQuotationSelect = (quotationId: string) => { ... };
 
   const onSubmit = async (values: InvoiceFormValues) => {
+    setSubmitError(null);
     const customer = customers.find((c) => c.id === values.customerId);
     // Preserve existing linked quotation reference only when editing prior records; hide quotation selection in UI
     const payload = {
@@ -162,17 +196,26 @@ export function InvoiceFormDialog({
       notes: values.notes.trim(),
     };
 
-    if (editingInvoice) {
-      await updateInvoice(editingInvoice.id, payload);
-    } else {
-      await addInvoice(payload);
+    try {
+      if (editingInvoice) {
+        await updateInvoice(editingInvoice.id, payload);
+      } else {
+        await addInvoice(payload);
+      }
+      onOpenChange(false);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : 'Unable to save invoice.');
     }
-
-    onOpenChange(false);
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) setSubmitError(null);
+        onOpenChange(nextOpen);
+      }}
+    >
       <DialogContent className="sm:max-w-[640px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
@@ -184,6 +227,15 @@ export function InvoiceFormDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{submitError}</span>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Client" required error={errors.customerId?.message}>
               {customers.length === 0 ? (
@@ -289,7 +341,7 @@ export function InvoiceFormDialog({
             />
           </FormField>
 
-          <FormField label="Notes">
+          <FormField label="Notes" error={errors.notes?.message}>
             <Textarea
               {...register('notes')}
               rows={2}

@@ -34,6 +34,7 @@ import {
   isTodayOrPastDate,
   isValidDateString,
   isValidNonZeroTime,
+  isValidOptionalAge,
   isValidOptionalCity,
   isValidOptionalEmail,
   isValidOptionalTextNoWhitespaceOnly,
@@ -53,6 +54,7 @@ import { createClient } from '@/lib/supabase/client';
 import {
   DuplicateContactAlert,
   DuplicateSummaryBanner,
+  type DuplicateSummaryEntry,
 } from '@/components/shared/duplicate-contact-alert';
 import { useCRM } from '@/context/crm-context';
 import {
@@ -104,7 +106,7 @@ function buildLeadSchema(existingLead?: Lead | null) {
         .min(1, 'Phone number is required')
         .refine(
           isValidPhoneNumber,
-          'Enter a valid phone number (7–20 digits; numbers, +, spaces, hyphens, parentheses only)'
+          'Enter a valid phone number (7–15 digits; numbers, optional leading +, spaces, hyphens, parentheses only)'
         ),
       currentCity: z.string().optional(),
       age: z.string().optional(),
@@ -275,6 +277,17 @@ function buildLeadSchema(existingLead?: Lead | null) {
         }
       }
 
+      if (
+        !isValidOptionalAge(data.age) &&
+        (!isEditing || (data.age ?? '') !== (existingLead?.age !== undefined ? String(existingLead.age) : ''))
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Age must be a whole number between 16 and 100.',
+          path: ['age'],
+        });
+      }
+
       if (!isValidOptionalTextNoWhitespaceOnly(data.negotiationNotes)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -358,6 +371,7 @@ export function LeadFormDialog({
     key: string;
     match: RemoteContactDuplicateMatch | null;
   } | null>(null);
+  const [checkedRemoteKey, setCheckedRemoteKey] = useState<string>('');
   const isEditing = Boolean(lead);
   const formInstanceKey = `${open ? 'open' : 'closed'}:${lead?.id ?? 'new'}`;
   const [customQualState, setCustomQualState] = useState<{
@@ -488,25 +502,32 @@ export function LeadFormDialog({
     emailCollision || phoneCollision || remoteEmailMatch || remotePhoneMatch
   );
 
+  const normWatchedEmail = normalizeEmail(watchedEmail);
+  const normWatchedPhone = normalizePhoneNumber(watchedPhone ?? '');
+  const emailChangedForCheck =
+    Boolean(normWatchedEmail) && (!lead || normWatchedEmail !== normalizeEmail(lead.email));
+  const phoneChangedForCheck =
+    normWatchedPhone.length >= 6 &&
+    (!lead || normWatchedPhone !== normalizePhoneNumber(lead.phone));
+  const queryEmailForRemote = emailChangedForCheck && !emailCollision ? watchedEmail : undefined;
+  const queryPhoneForRemote = phoneChangedForCheck && !phoneCollision ? watchedPhone : undefined;
+  const currentRemoteCheckKey =
+    open && (queryEmailForRemote || queryPhoneForRemote)
+      ? `${currentSubmitKey}:${Boolean(queryEmailForRemote)}:${Boolean(queryPhoneForRemote)}`
+      : '';
+  const isCheckingDuplicates = Boolean(
+    currentRemoteCheckKey && checkedRemoteKey !== currentRemoteCheckKey
+  );
+
   // Live cross-RLS check for Employees whose local state excludes other employees' leads/clients
   useEffect(() => {
-    if (!open) return;
-    const normEmail = normalizeEmail(watchedEmail);
-    const normPhone = normalizePhoneNumber(watchedPhone ?? '');
-    const emailChanged = Boolean(normEmail) && (!lead || normEmail !== normalizeEmail(lead.email));
-    const phoneChanged =
-      normPhone.length >= 6 &&
-      (!lead || normPhone !== normalizePhoneNumber(lead.phone));
-
-    const queryEmail = emailChanged && !emailCollision ? watchedEmail : undefined;
-    const queryPhone = phoneChanged && !phoneCollision ? watchedPhone : undefined;
-    if (!queryEmail && !queryPhone) return;
+    if (!currentRemoteCheckKey) return;
 
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void checkRemoteContactDuplicate(supabase, {
-        email: queryEmail,
-        phone: queryPhone,
+        email: queryEmailForRemote,
+        phone: queryPhoneForRemote,
         excludeLeadId: lead?.id,
         excludeCustomerId: lead?.convertedCustomerId || undefined,
       }).then((res) => {
@@ -517,6 +538,7 @@ export function LeadFormDialog({
         if (res.phoneMatch) {
           setRemotePhoneState({ key: currentPhoneKey, match: res.phoneMatch });
         }
+        setCheckedRemoteKey(currentRemoteCheckKey);
       });
     }, 300);
 
@@ -525,12 +547,10 @@ export function LeadFormDialog({
       window.clearTimeout(timer);
     };
   }, [
-    open,
-    watchedEmail,
-    watchedPhone,
+    currentRemoteCheckKey,
+    queryEmailForRemote,
+    queryPhoneForRemote,
     lead,
-    emailCollision,
-    phoneCollision,
     supabase,
     currentEmailKey,
     currentPhoneKey,
@@ -770,12 +790,7 @@ export function LeadFormDialog({
   const effectivePhoneAlert = phoneCollision ?? remotePhoneMatch;
 
   const handleOpenDuplicateMatch = (
-    match:
-      | {
-          entityType: 'Lead' | 'Client';
-          id: string | null;
-        }
-      | RemoteContactDuplicateMatch
+    match: DuplicateSummaryEntry | RemoteContactDuplicateMatch
   ) => {
     if (!match.id) return;
     if (match.entityType === 'Lead') {
@@ -850,10 +865,18 @@ export function LeadFormDialog({
                   field="email"
                   entityType={effectiveEmailAlert.entityType}
                   fullName={effectiveEmailAlert.fullName}
+                  recordId={effectiveEmailAlert.id}
+                  recordCode={
+                    'clientCode' in effectiveEmailAlert
+                      ? effectiveEmailAlert.clientCode
+                      : effectiveEmailAlert.entityType === 'Client'
+                        ? effectiveEmailAlert.secondaryLabel
+                        : null
+                  }
                   secondaryLabel={
                     'secondaryLabel' in effectiveEmailAlert
                       ? `${effectiveEmailAlert.secondaryLabel} · ${getCounsellorName(effectiveEmailAlert.assignedCounsellorId)}`
-                      : effectiveEmailAlert.clientCode || effectiveEmailAlert.stageOrStatus
+                      : effectiveEmailAlert.stageOrStatus
                   }
                   canView={'canView' in effectiveEmailAlert ? effectiveEmailAlert.canView : true}
                   onView={
@@ -878,10 +901,18 @@ export function LeadFormDialog({
                   field="phone"
                   entityType={effectivePhoneAlert.entityType}
                   fullName={effectivePhoneAlert.fullName}
+                  recordId={effectivePhoneAlert.id}
+                  recordCode={
+                    'clientCode' in effectivePhoneAlert
+                      ? effectivePhoneAlert.clientCode
+                      : effectivePhoneAlert.entityType === 'Client'
+                        ? effectivePhoneAlert.secondaryLabel
+                        : null
+                  }
                   secondaryLabel={
                     'secondaryLabel' in effectivePhoneAlert
                       ? `${effectivePhoneAlert.secondaryLabel} · ${getCounsellorName(effectivePhoneAlert.assignedCounsellorId)}`
-                      : effectivePhoneAlert.clientCode || effectivePhoneAlert.stageOrStatus
+                      : effectivePhoneAlert.stageOrStatus
                   }
                   canView={'canView' in effectivePhoneAlert ? effectivePhoneAlert.canView : true}
                   onView={
@@ -971,7 +1002,7 @@ export function LeadFormDialog({
               />
             </FormField>
 
-            <FormField label="Applicant Age" htmlFor="lead-age">
+            <FormField label="Applicant Age" htmlFor="lead-age" error={errors.age?.message}>
               <Input
                 id="lead-age"
                 type="number"
@@ -1353,17 +1384,58 @@ export function LeadFormDialog({
           </FormField>
 
           <DuplicateSummaryBanner
-            emailMatch={effectiveEmailAlert}
-            phoneMatch={effectivePhoneAlert}
+            emailMatch={
+              effectiveEmailAlert
+                ? {
+                    entityType: effectiveEmailAlert.entityType,
+                    id: effectiveEmailAlert.id,
+                    fullName: effectiveEmailAlert.fullName,
+                    recordCode:
+                      'clientCode' in effectiveEmailAlert
+                        ? effectiveEmailAlert.clientCode
+                        : effectiveEmailAlert.entityType === 'Client'
+                          ? effectiveEmailAlert.secondaryLabel
+                          : null,
+                  }
+                : null
+            }
+            phoneMatch={
+              effectivePhoneAlert
+                ? {
+                    entityType: effectivePhoneAlert.entityType,
+                    id: effectivePhoneAlert.id,
+                    fullName: effectivePhoneAlert.fullName,
+                    recordCode:
+                      'clientCode' in effectivePhoneAlert
+                        ? effectivePhoneAlert.clientCode
+                        : effectivePhoneAlert.entityType === 'Client'
+                          ? effectivePhoneAlert.secondaryLabel
+                          : null,
+                  }
+                : null
+            }
             onViewMatch={handleOpenDuplicateMatch}
           />
+
+          {isCheckingDuplicates && (
+            <p className="text-[11px] text-slate-500">
+              Checking existing Leads and Clients for duplicates...
+            </p>
+          )}
 
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting || isDuplicateCollision}>
-              {isEditing ? 'Save Changes' : 'Create Lead'}
+            <Button
+              type="submit"
+              disabled={isSubmitting || isDuplicateCollision || isCheckingDuplicates}
+            >
+              {isCheckingDuplicates
+                ? 'Checking...'
+                : isEditing
+                  ? 'Save Changes'
+                  : 'Create Lead'}
             </Button>
           </DialogFooter>
         </form>
