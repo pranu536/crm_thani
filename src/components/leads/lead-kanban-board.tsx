@@ -93,15 +93,15 @@ export function LeadKanbanBoard({
       return;
     }
 
+    if (targetStage === 'Converted') {
+      onRequestWon(lead);
+      return;
+    }
+
     if (!lead.assignedCounsellorId || !lead.nextFollowUpAt || !lead.nextFollowUpTime) {
       onBlockedMove(
         `Cannot move "${lead.fullName}" to ${stageLabel(targetStage)}: Assigned Employee, Next Follow-up Date, and Next Follow-up Time are required before changing stages.`
       );
-      return;
-    }
-
-    if (targetStage === 'Converted') {
-      onRequestWon(lead);
       return;
     }
 

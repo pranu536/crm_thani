@@ -37,6 +37,7 @@ export interface DbProfileRow {
   role: 'Admin' | 'Employee' | 'Counsellor';
   is_active: boolean;
   theme_preference: 'light' | 'dark';
+  read_notification_ids?: string[] | null;
 }
 
 export interface DbCounsellorRow {

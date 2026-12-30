@@ -5,13 +5,21 @@ import { AlertTriangle } from 'lucide-react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import type { FollowUp, FollowUpType, Lead, LeadStage, LostReason } from '@/types';
+import type { FollowUp, FollowUpStatus, FollowUpType, Lead, LeadStage, LostReason } from '@/types';
 import {
   FOLLOW_UP_OUTCOMES,
+  FOLLOW_UP_STATUSES,
   LEAD_FOLLOW_UP_TYPES,
   LEAD_STAGES,
   LOST_REASONS,
 } from '@/lib/constants';
+import {
+  isTodayOrFutureDate,
+  isValidDateString,
+  isValidNonZeroTime,
+  parseTimeTo24Hour,
+  toLocalDateISO,
+} from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -32,46 +40,127 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { TimePickerInput } from '@/components/shared/time-picker-input';
+
+const VALID_STAGES = new Set<string>([
+  'New',
+  'Contacted',
+  'Interested',
+  'Documents Pending',
+  'Payment Pending',
+  'Converted',
+  'Lost',
+]);
 
 const followUpActivitySchema = z
   .object({
-    activityDate: z.string().min(1, 'Activity date is required'),
+    activityDate: z.string().trim().min(1, 'Activity date is required'),
     activityTime: z.string().trim().min(1, 'Activity time is required'),
-    type: z.enum(LEAD_FOLLOW_UP_TYPES as [FollowUpType, ...FollowUpType[]]),
-    remarks: z.string().trim().min(3, 'Remarks (What Happened) are required'),
+    type: z.string().trim().min(1, 'Communication type is required'),
+    status: z.string().trim().min(1, 'Follow-up status is required'),
+    remarks: z.string(),
     outcome: z.string().trim().min(1, 'Result / Outcome is required'),
-    newStage: z.enum([
-      'New',
-      'Contacted',
-      'Interested',
-      'Documents Pending',
-      'Payment Pending',
-      'Converted',
-      'Lost',
-    ]),
+    newStage: z.string().trim().min(1, 'Updated lead stage is required'),
     nextFollowUpDate: z.string().optional(),
     nextFollowUpTime: z.string().optional(),
     lostReason: z.string().optional(),
     lostNotes: z.string().optional(),
   })
   .superRefine((data, ctx) => {
+    if (!isValidDateString(data.activityDate)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter a valid activity date.',
+        path: ['activityDate'],
+      });
+    }
+
+    if (!isValidNonZeroTime(data.activityTime)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Enter a valid non-zero activity time.',
+        path: ['activityTime'],
+      });
+    }
+
+    if (!LEAD_FOLLOW_UP_TYPES.includes(data.type as FollowUpType)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Please select a communication type.',
+        path: ['type'],
+      });
+    }
+
+    if (!FOLLOW_UP_STATUSES.includes(data.status as FollowUpStatus)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Please select a valid follow-up status.',
+        path: ['status'],
+      });
+    }
+
+    const trimmedRemarks = data.remarks.trim();
+    if (!trimmedRemarks) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Remarks (What Happened) are required.',
+        path: ['remarks'],
+      });
+    } else if (trimmedRemarks.length < 3) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Remarks must be at least 3 characters.',
+        path: ['remarks'],
+      });
+    }
+
+    if (!VALID_STAGES.has(data.newStage)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Please select the updated lead stage.',
+        path: ['newStage'],
+      });
+    }
+
     const isTerminal = data.newStage === 'Converted' || data.newStage === 'Lost';
     if (!isTerminal) {
-      if (!data.nextFollowUpDate?.trim()) {
+      const nextDate = data.nextFollowUpDate?.trim() ?? '';
+      if (!nextDate) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Next follow-up date is required before completing.',
+          message: 'Next follow-up date is required before saving.',
+          path: ['nextFollowUpDate'],
+        });
+      } else if (!isValidDateString(nextDate)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a valid next follow-up date.',
+          path: ['nextFollowUpDate'],
+        });
+      } else if (!isTodayOrFutureDate(nextDate)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Next follow-up date must be today or a future date.',
           path: ['nextFollowUpDate'],
         });
       }
-      if (!data.nextFollowUpTime?.trim()) {
+
+      const nextTime = data.nextFollowUpTime?.trim() ?? '';
+      if (!nextTime) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Next follow-up time is required before completing.',
+          message: 'Next follow-up time is required before saving.',
+          path: ['nextFollowUpTime'],
+        });
+      } else if (!isValidNonZeroTime(nextTime)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a valid non-zero next follow-up time.',
           path: ['nextFollowUpTime'],
         });
       }
     }
+
     if (data.newStage === 'Lost') {
       if (!data.lostReason?.trim()) {
         ctx.addIssue({
@@ -103,19 +192,14 @@ interface LeadFollowUpDialogProps {
   onSaved: (message: string) => void;
 }
 
-function getDefaultNextDate(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toISOString().slice(0, 10);
-}
-
-function normalizeCommunicationType(raw?: string): FollowUpType {
+function normalizeCommunicationType(raw?: string): string {
+  if (!raw) return '';
   if (raw === 'Call' || raw === 'WhatsApp' || raw === 'Meeting' || raw === 'Other') {
     return raw;
   }
   if (raw === 'Phone Call') return 'Call';
   if (raw === 'Video Meeting' || raw === 'In-Person') return 'Meeting';
-  return 'Call';
+  return 'Other';
 }
 
 export function LeadFollowUpDialog({
@@ -128,6 +212,7 @@ export function LeadFollowUpDialog({
   const { recordLeadFollowUpActivity, getCounsellorName } = useCRM();
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const isEditingFollowUp = Boolean(followUp);
 
   const {
     register,
@@ -139,13 +224,14 @@ export function LeadFollowUpDialog({
     resolver: zodResolver(followUpActivitySchema),
     defaultValues: {
       activityDate: '',
-      activityTime: '10:00',
-      type: 'Call',
+      activityTime: '',
+      type: '',
+      status: '',
       remarks: '',
-      outcome: FOLLOW_UP_OUTCOMES[0],
-      newStage: 'Contacted',
+      outcome: '',
+      newStage: '',
       nextFollowUpDate: '',
-      nextFollowUpTime: '10:00',
+      nextFollowUpTime: '',
       lostReason: '',
       lostNotes: '',
     },
@@ -156,30 +242,43 @@ export function LeadFollowUpDialog({
 
   useEffect(() => {
     if (!open || !lead) return;
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-    const defaultNextStage: LeadStage =
-      lead.stage === 'New' ? 'Contacted' : lead.stage;
 
-    reset({
-      activityDate: todayStr,
-      activityTime: timeStr,
-      type: normalizeCommunicationType(followUp?.type),
-      remarks: '',
-      outcome: '',
-      newStage: defaultNextStage,
-      nextFollowUpDate: getDefaultNextDate(),
-      nextFollowUpTime: lead.nextFollowUpTime || '10:00',
-      lostReason: '',
-      lostNotes: '',
-    });
+    if (followUp) {
+      reset({
+        activityDate: followUp.followUpDate || '',
+        activityTime: followUp.followUpTime || '',
+        type: normalizeCommunicationType(followUp.type),
+        status: followUp.status || '',
+        remarks: followUp.notes || '',
+        outcome: followUp.outcome || '',
+        newStage: followUp.newStage || lead.stage,
+        nextFollowUpDate: followUp.nextFollowUpDate || lead.nextFollowUpAt || '',
+        nextFollowUpTime: followUp.nextFollowUpTime || lead.nextFollowUpTime || '',
+        lostReason: lead.lostReason || '',
+        lostNotes: lead.lostReasonNotes || '',
+      });
+    } else {
+      reset({
+        activityDate: '',
+        activityTime: '',
+        type: '',
+        status: '',
+        remarks: '',
+        outcome: '',
+        newStage: '',
+        nextFollowUpDate: '',
+        nextFollowUpTime: '',
+        lostReason: '',
+        lostNotes: '',
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, lead?.id, followUp?.id, reset]);
 
   if (!lead) return null;
 
   const isTerminalStage = watchedStage === 'Converted' || watchedStage === 'Lost';
+  const todayISO = toLocalDateISO(new Date());
 
   const handleGuardedOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && isDirty && !isSubmitting) {
@@ -193,25 +292,33 @@ export function LeadFollowUpDialog({
 
   const onSubmit = async (values: ActivityFormValues) => {
     setSubmitError(null);
+    const normalizedActivityTime =
+      parseTimeTo24Hour(values.activityTime) ?? values.activityTime.trim();
+    const normalizedNextTime = values.nextFollowUpTime?.trim()
+      ? (parseTimeTo24Hour(values.nextFollowUpTime) ?? values.nextFollowUpTime.trim())
+      : undefined;
+
     try {
       await recordLeadFollowUpActivity({
         leadId: lead.id,
+        followUpId: followUp?.id,
         activityDate: values.activityDate,
-        activityTime: values.activityTime,
-        type: values.type,
+        activityTime: normalizedActivityTime,
+        type: values.type as FollowUpType,
+        status: values.status as FollowUpStatus,
         remarks: values.remarks.trim(),
         outcome: values.outcome.trim(),
-        newStage: values.newStage,
+        newStage: values.newStage as LeadStage,
         nextFollowUpDate: isTerminalStage ? undefined : values.nextFollowUpDate,
-        nextFollowUpTime: isTerminalStage ? undefined : values.nextFollowUpTime,
+        nextFollowUpTime: isTerminalStage ? undefined : normalizedNextTime,
         lostReason: values.newStage === 'Lost' ? (values.lostReason as LostReason) : undefined,
         lostNotes: values.newStage === 'Lost' ? values.lostNotes?.trim() : undefined,
       });
       setDiscardConfirmOpen(false);
       onSaved(
         isTerminalStage
-          ? `Recorded ${values.type} activity and marked "${lead.fullName}" as ${values.newStage}.`
-          : `Recorded ${values.type} activity for "${lead.fullName}". Next follow-up set for ${values.nextFollowUpDate} at ${values.nextFollowUpTime}.`
+          ? `Saved ${values.type} activity (${values.status}) and marked "${lead.fullName}" as ${values.newStage}.`
+          : `Saved ${values.type} follow-up (${values.status}) for "${lead.fullName}". Next follow-up: ${values.nextFollowUpDate} at ${normalizedNextTime}.`
       );
       onOpenChange(false);
     } catch (err) {
@@ -223,12 +330,18 @@ export function LeadFollowUpDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleGuardedOpenChange}>
-      <DialogContent className="sm:max-w-[600px] max-h-[92vh] overflow-y-auto">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[620px] max-h-[92vh] overflow-y-auto"
+      >
         <DialogHeader>
-          <DialogTitle>Record Follow-up Activity — {lead.fullName}</DialogTitle>
+          <DialogTitle>
+            {isEditingFollowUp ? 'Edit Follow-up Activity' : 'Record Follow-up Activity'} —{' '}
+            {lead.fullName}
+          </DialogTitle>
           <DialogDescription>
-            Log your Call or WhatsApp interaction and schedule the mandatory next follow-up.
-            Assigned to {getCounsellorName(lead.assignedCounsellorId)}.
+            Log your Call or WhatsApp interaction and schedule the next follow-up. Assigned to{' '}
+            {getCounsellorName(lead.assignedCounsellorId)}.
           </DialogDescription>
         </DialogHeader>
 
@@ -287,7 +400,7 @@ export function LeadFollowUpDialog({
               required
               error={errors.activityDate?.message}
             >
-              <Input id="lfu-date" type="date" {...register('activityDate')} />
+              <Input id="lfu-date" type="date" max="2100-12-31" {...register('activityDate')} />
             </FormField>
 
             <FormField
@@ -296,7 +409,19 @@ export function LeadFollowUpDialog({
               required
               error={errors.activityTime?.message}
             >
-              <Input id="lfu-time" type="time" {...register('activityTime')} />
+              <Controller
+                control={control}
+                name="activityTime"
+                render={({ field }) => (
+                  <TimePickerInput
+                    id="lfu-time"
+                    ariaLabel="Activity Time"
+                    value={field.value}
+                    onChange={field.onChange}
+                    placeholder="Select activity time"
+                  />
+                )}
+              />
             </FormField>
 
             <FormField label="Communication Type" required error={errors.type?.message}>
@@ -304,9 +429,9 @@ export function LeadFollowUpDialog({
                 control={control}
                 name="type"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
                     <SelectTrigger aria-label="Communication Type">
-                      <SelectValue />
+                      <SelectValue placeholder="Select type" />
                     </SelectTrigger>
                     <SelectContent>
                       {LEAD_FOLLOW_UP_TYPES.map((t) => (
@@ -320,12 +445,33 @@ export function LeadFollowUpDialog({
               />
             </FormField>
 
+            <FormField label="Follow-up Status" required error={errors.status?.message}>
+              <Controller
+                control={control}
+                name="status"
+                render={({ field }) => (
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
+                    <SelectTrigger aria-label="Follow-up Status">
+                      <SelectValue placeholder="Select status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {FOLLOW_UP_STATUSES.map((st) => (
+                        <SelectItem key={st} value={st}>
+                          {st}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+
             <FormField label="Result / Outcome" required error={errors.outcome?.message}>
               <Controller
                 control={control}
                 name="outcome"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
                     <SelectTrigger aria-label="Result / Outcome">
                       <SelectValue placeholder="Select outcome" />
                     </SelectTrigger>
@@ -333,6 +479,27 @@ export function LeadFollowUpDialog({
                       {FOLLOW_UP_OUTCOMES.map((o) => (
                         <SelectItem key={o} value={o}>
                           {o}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </FormField>
+
+            <FormField label="Updated Lead Stage" required error={errors.newStage?.message}>
+              <Controller
+                control={control}
+                name="newStage"
+                render={({ field }) => (
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
+                    <SelectTrigger aria-label="Updated Lead Stage">
+                      <SelectValue placeholder="Select updated stage" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LEAD_STAGES.map((st) => (
+                        <SelectItem key={st.id} value={st.id}>
+                          {st.title}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -355,50 +522,44 @@ export function LeadFollowUpDialog({
             />
           </FormField>
 
-          <div className="grid gap-4 sm:grid-cols-3">
-            <FormField label="Updated Lead Stage" required error={errors.newStage?.message}>
-              <Controller
-                control={control}
-                name="newStage"
-                render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger aria-label="Updated Lead Stage">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {LEAD_STAGES.map((st) => (
-                        <SelectItem key={st.id} value={st.id}>
-                          {st.title}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
-            </FormField>
+          {!isTerminalStage && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                label="Next Follow-up Date"
+                htmlFor="lfu-next-date"
+                required
+                error={errors.nextFollowUpDate?.message}
+              >
+                <Input
+                  id="lfu-next-date"
+                  type="date"
+                  min={todayISO}
+                  {...register('nextFollowUpDate')}
+                />
+              </FormField>
 
-            {!isTerminalStage && (
-              <>
-                <FormField
-                  label="Next Follow-up Date"
-                  htmlFor="lfu-next-date"
-                  required
-                  error={errors.nextFollowUpDate?.message}
-                >
-                  <Input id="lfu-next-date" type="date" {...register('nextFollowUpDate')} />
-                </FormField>
-
-                <FormField
-                  label="Next Follow-up Time"
-                  htmlFor="lfu-next-time"
-                  required
-                  error={errors.nextFollowUpTime?.message}
-                >
-                  <Input id="lfu-next-time" type="time" {...register('nextFollowUpTime')} />
-                </FormField>
-              </>
-            )}
-          </div>
+              <FormField
+                label="Next Follow-up Time"
+                htmlFor="lfu-next-time"
+                required
+                error={errors.nextFollowUpTime?.message}
+              >
+                <Controller
+                  control={control}
+                  name="nextFollowUpTime"
+                  render={({ field }) => (
+                    <TimePickerInput
+                      id="lfu-next-time"
+                      ariaLabel="Next Follow-up Time"
+                      value={field.value}
+                      onChange={field.onChange}
+                      placeholder="Select next time"
+                    />
+                  )}
+                />
+              </FormField>
+            </div>
+          )}
 
           {watchedStage === 'Lost' && (
             <div className="grid gap-4 sm:grid-cols-2 rounded-lg border border-rose-200 bg-rose-50/50 p-3 dark:border-rose-900 dark:bg-rose-950/30">
@@ -447,7 +608,7 @@ export function LeadFollowUpDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={isSubmitting}>
-              Complete &amp; Save Follow-up
+              {isEditingFollowUp ? 'Save Follow-up Changes' : 'Save Follow-up'}
             </Button>
           </DialogFooter>
         </form>

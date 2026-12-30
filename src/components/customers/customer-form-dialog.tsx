@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { AlertTriangle } from 'lucide-react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -18,6 +20,20 @@ import {
   QUALIFICATION_LEVELS,
   VISA_TYPES,
 } from '@/lib/constants';
+import {
+  findCrossEntityContactDuplicates,
+  isValidOptionalEmail,
+  isValidPhoneNumber,
+  normalizeEmail,
+  normalizePhoneNumber,
+} from '@/lib/followup-analytics';
+import {
+  checkRemoteContactDuplicate,
+  formatContactDuplicateError,
+  type RemoteContactDuplicateMatch,
+} from '@/lib/contact-duplicate-rpc';
+import { createClient } from '@/lib/supabase/client';
+import { DuplicateContactAlert } from '@/components/shared/duplicate-contact-alert';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
 import {
@@ -48,12 +64,16 @@ const customerSchema = z.object({
   email: z
     .string()
     .trim()
-    .refine(
-      (val) => !val || z.string().email().safeParse(val).success,
-      'Enter a valid email address'
-    )
+    .refine(isValidOptionalEmail, 'Enter a valid email address')
     .optional(),
-  phone: z.string().trim().min(6, 'Phone number is required'),
+  phone: z
+    .string()
+    .trim()
+    .min(1, 'Phone number is required')
+    .refine(
+      isValidPhoneNumber,
+      'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only)'
+    ),
   dateOfBirth: z.string().optional(),
   age: z.string().optional(),
   experienceLevel: z.string().optional(),
@@ -68,7 +88,13 @@ const customerSchema = z.object({
   serviceDetails: z.record(z.string(), z.string().optional()).optional(),
   journeyStep: z.string().optional(),
   assignedCounsellorId: z.string().optional(),
-  status: z.enum(CUSTOMER_STATUSES as [CustomerStatus, ...CustomerStatus[]]).optional(),
+  status: z
+    .string()
+    .optional()
+    .refine(
+      (v) => !v || CUSTOMER_STATUSES.includes(v as CustomerStatus),
+      'Select a valid client status'
+    ),
   notes: z.string().optional(),
 });
 
@@ -87,6 +113,7 @@ interface CustomerFormDialogProps {
   onOpenChange: (open: boolean) => void;
   customer?: Customer | null;
   onSaved: (message: string) => void;
+  onOpenExistingCustomer?: (customer: Customer) => void;
 }
 
 export function CustomerFormDialog({
@@ -94,13 +121,16 @@ export function CustomerFormDialog({
   onOpenChange,
   customer,
   onSaved,
+  onOpenExistingCustomer,
 }: CustomerFormDialogProps) {
   const {
+    leads,
     counsellors,
     customers,
     settings,
     permissions,
     currentCounsellor,
+    getCounsellorName,
     addCustomer,
     updateCustomer,
   } = useCRM();
@@ -145,6 +175,8 @@ export function CustomerFormDialog({
     handleSubmit,
     reset,
     setValue,
+    setError,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<CustomerFormValues>({
     resolver: zodResolver(customerSchema),
@@ -160,23 +192,92 @@ export function CustomerFormDialog({
       nationality: '',
       passportNumber: '',
       currentCity: '',
-      interestedDestination: 'Canada',
-      visaCategory: 'Skilled Worker (PR)',
-      serviceCategory: settings.application.defaultServiceCategory,
+      interestedDestination: '',
+      visaCategory: '',
+      serviceCategory: '',
       serviceSubcategory: '',
       serviceDetails: {},
-      journeyStep:
-        settings.immigrationJourney.find((s) => s.enabled)?.title ??
-        'Counselling and Consultation',
-      assignedCounsellorId: 'UNASSIGNED',
-      status: 'Active',
+      journeyStep: '',
+      assignedCounsellorId: '',
+      status: '',
       notes: '',
     },
   });
 
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+  const formInstanceKey = `${open ? 'open' : 'closed'}:${customer?.id ?? 'new'}`;
+  const [submitErrorState, setSubmitErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const [remoteEmailState, setRemoteEmailState] = useState<{
+    key: string;
+    match: RemoteContactDuplicateMatch | null;
+  } | null>(null);
+  const [remotePhoneState, setRemotePhoneState] = useState<{
+    key: string;
+    match: RemoteContactDuplicateMatch | null;
+  } | null>(null);
+
+  const watchedPhone = useWatch({ control, name: 'phone' });
+  const watchedEmail = useWatch({ control, name: 'email' });
   const watchedServiceCategory = useWatch({ control, name: 'serviceCategory' });
   const watchedSubcategory = useWatch({ control, name: 'serviceSubcategory' });
   const watchedServiceDetails = useWatch({ control, name: 'serviceDetails' });
+
+  const localDuplicates = useMemo(
+    () =>
+      findCrossEntityContactDuplicates(
+        { phone: watchedPhone, email: watchedEmail },
+        leads,
+        customers,
+        {
+          excludeCustomerId: customer?.id,
+          excludeLeadId: customer?.sourceLeadId || undefined,
+        }
+      ),
+    [watchedPhone, watchedEmail, leads, customers, customer?.id, customer?.sourceLeadId]
+  );
+
+  const emailCollision = useMemo(() => {
+    if (!localDuplicates.emailMatch) return null;
+    if (customer && normalizeEmail(watchedEmail) === normalizeEmail(customer.email)) {
+      return null;
+    }
+    return localDuplicates.emailMatch;
+  }, [localDuplicates.emailMatch, customer, watchedEmail]);
+
+  const phoneCollision = useMemo(() => {
+    if (!localDuplicates.phoneMatch) return null;
+    if (
+      customer &&
+      normalizePhoneNumber(watchedPhone ?? '') === normalizePhoneNumber(customer.phone)
+    ) {
+      return null;
+    }
+    return localDuplicates.phoneMatch;
+  }, [localDuplicates.phoneMatch, customer, watchedPhone]);
+
+  const isDuplicateCollision = Boolean(emailCollision || phoneCollision);
+
+  const currentEmailKey = `${formInstanceKey}:${normalizeEmail(watchedEmail)}`;
+  const currentPhoneKey = `${formInstanceKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
+  const currentSubmitKey = `${currentEmailKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
+
+  const submitError = submitErrorState?.key === currentSubmitKey ? submitErrorState.message : null;
+  const remoteEmailMatch =
+    remoteEmailState?.key === currentEmailKey ? remoteEmailState.match : null;
+  const remotePhoneMatch =
+    remotePhoneState?.key === currentPhoneKey ? remotePhoneState.match : null;
+
+  useEffect(() => {
+    if (errors.phone?.type === 'manual') clearErrors('phone');
+  }, [watchedPhone, clearErrors, errors.phone?.type]);
+
+  useEffect(() => {
+    if (errors.email?.type === 'manual') clearErrors('email');
+  }, [watchedEmail, clearErrors, errors.email?.type]);
 
   useEffect(() => {
     if (!open) return;
@@ -195,14 +296,11 @@ export function CustomerFormDialog({
         currentCity: customer.currentCity ?? '',
         interestedDestination: customer.interestedDestination,
         visaCategory: customer.visaCategory,
-        serviceCategory: customer.serviceCategory ?? settings.application.defaultServiceCategory,
+        serviceCategory: customer.serviceCategory ?? '',
         serviceSubcategory: customer.serviceSubcategory ?? '',
         serviceDetails: (customer.serviceDetails ?? {}) as Record<string, string | undefined>,
-        journeyStep:
-          customer.journeyStep ??
-          settings.immigrationJourney.find((s) => s.enabled)?.title ??
-          'Counselling and Consultation',
-        assignedCounsellorId: customer.assignedCounsellorId || 'UNASSIGNED',
+        journeyStep: customer.journeyStep ?? '',
+        assignedCounsellorId: customer.assignedCounsellorId || '',
         status: customer.status,
         notes: customer.notes,
       });
@@ -219,19 +317,15 @@ export function CustomerFormDialog({
         nationality: '',
         passportNumber: '',
         currentCity: '',
-        interestedDestination: 'Canada',
-        visaCategory: 'Skilled Worker (PR)',
-        serviceCategory: settings.application.defaultServiceCategory,
+        interestedDestination: '',
+        visaCategory: '',
+        serviceCategory: '',
         serviceSubcategory: '',
         serviceDetails: {},
-        journeyStep:
-          settings.immigrationJourney.find((s) => s.enabled)?.title ??
-          'Counselling and Consultation',
+        journeyStep: '',
         assignedCounsellorId:
-          permissions.isCounsellor && currentCounsellor
-            ? currentCounsellor.id
-            : 'UNASSIGNED',
-        status: 'Active',
+          permissions.isCounsellor && currentCounsellor ? currentCounsellor.id : '',
+        status: '',
         notes: '',
       });
     }
@@ -240,6 +334,73 @@ export function CustomerFormDialog({
   }, [open, customer?.id, reset]);
 
   const onSubmit = async (values: CustomerFormValues) => {
+    const emailKeyAtSubmit = `${formInstanceKey}:${normalizeEmail(values.email)}`;
+    const phoneKeyAtSubmit = `${formInstanceKey}:${normalizePhoneNumber(values.phone)}`;
+    const submitKeyAtSubmit = `${emailKeyAtSubmit}:${normalizePhoneNumber(values.phone)}`;
+    setSubmitErrorState(null);
+
+    const checkEmail =
+      Boolean(normalizeEmail(values.email)) &&
+      (!customer || normalizeEmail(values.email) !== normalizeEmail(customer.email));
+    const checkPhone =
+      !customer ||
+      normalizePhoneNumber(values.phone) !== normalizePhoneNumber(customer.phone);
+
+    if (checkEmail || checkPhone) {
+      const localCheck = findCrossEntityContactDuplicates(
+        {
+          email: checkEmail ? values.email : undefined,
+          phone: checkPhone ? values.phone : undefined,
+        },
+        leads,
+        customers,
+        {
+          excludeCustomerId: customer?.id,
+          excludeLeadId: customer?.sourceLeadId || undefined,
+        }
+      );
+
+      if (localCheck.emailMatch) {
+        setError('email', {
+          type: 'manual',
+          message: formatContactDuplicateError('email', localCheck.emailMatch),
+        });
+      }
+      if (localCheck.phoneMatch) {
+        setError('phone', {
+          type: 'manual',
+          message: formatContactDuplicateError('phone', localCheck.phoneMatch),
+        });
+      }
+      if (localCheck.emailMatch || localCheck.phoneMatch) {
+        return;
+      }
+
+      const remoteCheck = await checkRemoteContactDuplicate(supabase, {
+        email: checkEmail ? values.email : undefined,
+        phone: checkPhone ? values.phone : undefined,
+        excludeCustomerId: customer?.id,
+        excludeLeadId: customer?.sourceLeadId || undefined,
+      });
+      if (remoteCheck.emailMatch || remoteCheck.phoneMatch) {
+        if (remoteCheck.emailMatch) {
+          setRemoteEmailState({ key: emailKeyAtSubmit, match: remoteCheck.emailMatch });
+          setError('email', {
+            type: 'manual',
+            message: formatContactDuplicateError('email', remoteCheck.emailMatch),
+          });
+        }
+        if (remoteCheck.phoneMatch) {
+          setRemotePhoneState({ key: phoneKeyAtSubmit, match: remoteCheck.phoneMatch });
+          setError('phone', {
+            type: 'manual',
+            message: formatContactDuplicateError('phone', remoteCheck.phoneMatch),
+          });
+        }
+        return;
+      }
+    }
+
     const rawPassport = values.passportNumber?.trim() ?? '';
     const passportValue = settings.application.requirePassportMasking
       ? maskPassportValue(rawPassport)
@@ -263,7 +424,9 @@ export function CustomerFormDialog({
       currentCity: values.currentCity?.trim() ?? '',
       interestedDestination: values.interestedDestination.trim(),
       visaCategory: values.visaCategory.trim(),
-      serviceCategory: values.serviceCategory as ImmigrationServiceCategory | undefined,
+      serviceCategory: (values.serviceCategory?.trim() || undefined) as
+        | ImmigrationServiceCategory
+        | undefined,
       serviceSubcategory: values.serviceSubcategory?.trim() || undefined,
       serviceDetails: (values.serviceDetails ?? {}) as ServiceSpecificDetails,
       journeyStep: values.journeyStep?.trim() || undefined,
@@ -271,7 +434,7 @@ export function CustomerFormDialog({
         values.assignedCounsellorId === 'UNASSIGNED'
           ? ''
           : values.assignedCounsellorId ?? '',
-      status: values.status ?? customer?.status ?? 'Active',
+      status: (values.status?.trim() || customer?.status || 'Active') as CustomerStatus,
       notes: values.notes?.trim() ?? '',
     };
 
@@ -285,8 +448,38 @@ export function CustomerFormDialog({
       }
       onOpenChange(false);
     } catch (err) {
-      onSaved(err instanceof Error ? err.message : 'Unable to save client.');
+      setSubmitErrorState({
+        key: submitKeyAtSubmit,
+        message: err instanceof Error ? err.message : 'Unable to save client.',
+      });
     }
+  };
+
+  const effectiveEmailAlert = emailCollision ?? remoteEmailMatch;
+  const effectivePhoneAlert = phoneCollision ?? remotePhoneMatch;
+
+  const handleOpenDuplicateMatch = (
+    match:
+      | {
+          entityType: 'Lead' | 'Client';
+          id: string | null;
+        }
+      | RemoteContactDuplicateMatch
+  ) => {
+    if (!match.id) return;
+    if (match.entityType === 'Client') {
+      const existingCustomer = customers.find((c) => c.id === match.id);
+      if (existingCustomer && onOpenExistingCustomer) {
+        onOpenChange(false);
+        onOpenExistingCustomer(existingCustomer);
+        return;
+      }
+      onOpenChange(false);
+      router.push(`/clients?clientId=${match.id}`);
+      return;
+    }
+    onOpenChange(false);
+    router.push(`/leads?leadId=${match.id}`);
   };
 
   return (
@@ -297,12 +490,22 @@ export function CustomerFormDialog({
             {isEditing ? 'Edit Client Profile' : 'Add Client'}
           </DialogTitle>
           <DialogDescription>
-            Enter client details. Passport numbers are automatically masked when passport masking
-            is enabled in Settings.
+            {isEditing
+              ? 'Update client profile details, passport masking, and service pathway settings.'
+              : "Enter the client's details below to create a new client record."}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{submitError}</span>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Client ID" htmlFor="cust-code" error={errors.customerCode?.message}>
               <Input
@@ -332,10 +535,46 @@ export function CustomerFormDialog({
                 placeholder="client@company.com"
                 {...register('email')}
               />
+              {effectiveEmailAlert && (
+                <DuplicateContactAlert
+                  field="email"
+                  entityType={effectiveEmailAlert.entityType}
+                  fullName={effectiveEmailAlert.fullName}
+                  secondaryLabel={
+                    'secondaryLabel' in effectiveEmailAlert
+                      ? `${effectiveEmailAlert.secondaryLabel} · ${getCounsellorName(effectiveEmailAlert.assignedCounsellorId)}`
+                      : effectiveEmailAlert.clientCode || effectiveEmailAlert.stageOrStatus
+                  }
+                  canView={'canView' in effectiveEmailAlert ? effectiveEmailAlert.canView : true}
+                  onView={
+                    effectiveEmailAlert.id
+                      ? () => handleOpenDuplicateMatch(effectiveEmailAlert)
+                      : undefined
+                  }
+                />
+              )}
             </FormField>
 
             <FormField label="Phone" htmlFor="cust-phone" required error={errors.phone?.message}>
               <Input id="cust-phone" placeholder="Phone number" {...register('phone')} />
+              {effectivePhoneAlert && (
+                <DuplicateContactAlert
+                  field="phone"
+                  entityType={effectivePhoneAlert.entityType}
+                  fullName={effectivePhoneAlert.fullName}
+                  secondaryLabel={
+                    'secondaryLabel' in effectivePhoneAlert
+                      ? `${effectivePhoneAlert.secondaryLabel} · ${getCounsellorName(effectivePhoneAlert.assignedCounsellorId)}`
+                      : effectivePhoneAlert.clientCode || effectivePhoneAlert.stageOrStatus
+                  }
+                  canView={'canView' in effectivePhoneAlert ? effectivePhoneAlert.canView : true}
+                  onView={
+                    effectivePhoneAlert.id
+                      ? () => handleOpenDuplicateMatch(effectivePhoneAlert)
+                      : undefined
+                  }
+                />
+              )}
             </FormField>
 
             <FormField
@@ -399,7 +638,7 @@ export function CustomerFormDialog({
                 control={control}
                 name="visaCategory"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
                     <SelectTrigger>
                       <SelectValue placeholder="Select visa category" />
                     </SelectTrigger>
@@ -421,9 +660,9 @@ export function CustomerFormDialog({
                 name="serviceCategory"
                 render={({ field }) => (
                   <Select
-                    value={field.value ?? settings.application.defaultServiceCategory}
+                    value={field.value || ''}
                     onValueChange={(nextVal) => {
-                      field.onChange(nextVal);
+                      field.onChange(nextVal === '__NONE__' ? '' : nextVal);
                       setValue('serviceSubcategory', '');
                     }}
                   >
@@ -431,6 +670,7 @@ export function CustomerFormDialog({
                       <SelectValue placeholder="Select service category" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
                       {availableServices.map((svc) => (
                         <SelectItem key={svc} value={svc}>
                           {svc}
@@ -459,7 +699,7 @@ export function CustomerFormDialog({
                 name="experienceLevel"
                 render={({ field }) => (
                   <Select
-                    value={field.value || '__NONE__'}
+                    value={field.value || ''}
                     onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
                   >
                     <SelectTrigger aria-label="Work Experience">
@@ -484,7 +724,7 @@ export function CustomerFormDialog({
                 name="highestQualification"
                 render={({ field }) => (
                   <Select
-                    value={field.value || '__NONE__'}
+                    value={field.value || ''}
                     onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
                   >
                     <SelectTrigger aria-label="Highest Qualification">
@@ -509,17 +749,14 @@ export function CustomerFormDialog({
                 name="journeyStep"
                 render={({ field }) => (
                   <Select
-                    value={
-                      field.value ??
-                      settings.immigrationJourney.find((s) => s.enabled)?.title ??
-                      'Counselling and Consultation'
-                    }
-                    onValueChange={field.onChange}
+                    value={field.value || ''}
+                    onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
                   >
                     <SelectTrigger>
                       <SelectValue placeholder="Select journey step" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
                       {settings.immigrationJourney
                         .filter((s) => s.enabled)
                         .map((step) => (
@@ -543,9 +780,12 @@ export function CustomerFormDialog({
                     control={control}
                     name="assignedCounsellorId"
                     render={({ field }) => (
-                      <Select value={field.value ?? 'UNASSIGNED'} onValueChange={field.onChange}>
+                      <Select
+                        value={field.value || ''}
+                        onValueChange={(v) => field.onChange(v === 'UNASSIGNED' ? '' : v)}
+                      >
                         <SelectTrigger aria-label="Assigned Employee">
-                          <SelectValue placeholder="Unassigned" />
+                          <SelectValue placeholder="Select employee" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
@@ -585,7 +825,10 @@ export function CustomerFormDialog({
                 control={control}
                 name="status"
                 render={({ field }) => (
-                  <Select value={field.value ?? 'Active'} onValueChange={field.onChange}>
+                  <Select
+                    value={field.value || ''}
+                    onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
+                  >
                     <SelectTrigger>
                       <SelectValue placeholder="Select status" />
                     </SelectTrigger>
@@ -627,7 +870,7 @@ export function CustomerFormDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting}>
+            <Button type="submit" disabled={isSubmitting || isDuplicateCollision}>
               {isEditing ? 'Save Changes' : 'Add Client'}
             </Button>
           </DialogFooter>

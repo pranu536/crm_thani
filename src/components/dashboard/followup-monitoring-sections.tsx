@@ -175,10 +175,17 @@ export function FollowUpMonitoringSections() {
         force: true,
       });
       if (result) {
-        setNotice(`Lead "${lead.fullName}" converted to Client ${result.customerCode}.`);
+        setViewingLead(null);
+        setNotice(
+          result.customerCode === 'Created'
+            ? `Lead "${lead.fullName}" converted to a Client.`
+            : `Lead "${lead.fullName}" converted to Client ${result.customerCode}.`
+        );
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'Unable to convert lead.');
+      const msg = err instanceof Error ? err.message : 'Unable to convert lead.';
+      setNotice(msg);
+      throw err;
     }
   };
 
@@ -894,9 +901,7 @@ export function FollowUpMonitoringSections() {
         confirmLabel="Mark Converted"
         onConfirm={async () => {
           if (!confirmingLead) return;
-          const target = confirmingLead;
-          setConfirmingLead(null);
-          await executeConfirmLead(target);
+          await executeConfirmLead(confirmingLead);
         }}
       />
     </div>

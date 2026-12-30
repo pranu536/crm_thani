@@ -11,13 +11,17 @@ import {
 } from 'lucide-react';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
-import { computeNewLeadsTodayCount } from '@/lib/followup-analytics';
+import {
+  computeNewLeadsTodayCount,
+  computePortfolioSummaryCounts,
+} from '@/lib/followup-analytics';
 import { StatCard } from '@/components/shared/stat-card';
 import { formatCurrency } from '@/lib/utils';
 
 export function OverviewStats() {
-  const { leads, customers, /* quotations, */ invoices, appointments, settings } = useCRM();
+  const { leads, customers, counsellors, permissions, /* quotations, */ invoices, appointments, settings } = useCRM();
   const isClient = useIsClient();
+  const portfolioCounts = computePortfolioSummaryCounts(leads, customers, counsellors);
 
   const newLeadsToday = isClient ? computeNewLeadsTodayCount(leads, new Date()) : 0;
   const contactedCount = leads.filter(
@@ -29,7 +33,6 @@ export function OverviewStats() {
   const convertedCount = leads.filter(
     (l) => l.stage === 'Converted' || l.status === 'Converted'
   ).length;
-  const activeCustomers = customers.filter((c) => c.status === 'Active').length;
   // Quotations temporarily disabled
   // const openQuotations = quotations.filter(
   //   (q) => q.status === 'Draft' || q.status === 'Sent'
@@ -45,22 +48,26 @@ export function OverviewStats() {
 
   return (
     <section aria-label="Key Performance Metrics" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-      <StatCard
-        title="Total Leads"
-        value={leads.length}
-        subtitle={`${newLeadsToday} new today · ${contactedCount} active · ${pendingDocsPayCount} docs/pay · ${convertedCount} converted`}
-        icon={UserPlus}
-        tone="blue"
-        href="/leads"
-      />
-      <StatCard
-        title="Total Clients"
-        value={customers.length}
-        subtitle={`${activeCustomers} active engagements`}
-        icon={Users}
-        tone="emerald"
-        href="/clients"
-      />
+      {permissions.canView('leads') && (
+        <StatCard
+          title="Total Leads"
+          value={leads.length}
+          subtitle={`${newLeadsToday} new today · ${contactedCount} active · ${pendingDocsPayCount} docs/pay · ${convertedCount} converted`}
+          icon={UserPlus}
+          tone="blue"
+          href="/leads"
+        />
+      )}
+      {permissions.canView('clients') && (
+        <StatCard
+          title="Total Clients"
+          value={portfolioCounts.totalClients}
+          subtitle={`${portfolioCounts.activeClients} active · ${portfolioCounts.managedClients} assigned · ${portfolioCounts.unassignedClients} unassigned`}
+          icon={Users}
+          tone="emerald"
+          href="/clients"
+        />
+      )}
       {/* Temporarily disabled Open Quotations card
       <StatCard
         title="Open Quotations"
@@ -71,30 +78,36 @@ export function OverviewStats() {
         href="/quotations"
       />
       */}
-      <StatCard
-        title="Pending Invoices"
-        value={pendingInvoices}
-        subtitle={`${invoices.length} total invoices issued`}
-        icon={Receipt}
-        tone="amber"
-        href="/invoices"
-      />
-      <StatCard
-        title="Upcoming Appointments"
-        value={upcomingAppts}
-        subtitle="Scheduled consultations"
-        icon={CalendarClock}
-        tone="slate"
-        href="/appointments"
-      />
-      <StatCard
-        title="Total Revenue"
-        value={formatCurrency(totalRevenue, settings.general.currency)}
-        subtitle="Collected across invoices"
-        icon={DollarSign}
-        tone="emerald"
-        href="/invoices"
-      />
+      {permissions.canView('invoices') && (
+        <StatCard
+          title="Pending Invoices"
+          value={pendingInvoices}
+          subtitle={`${invoices.length} total invoices issued`}
+          icon={Receipt}
+          tone="amber"
+          href="/invoices"
+        />
+      )}
+      {permissions.canView('appointments') && (
+        <StatCard
+          title="Upcoming Appointments"
+          value={upcomingAppts}
+          subtitle="Scheduled consultations"
+          icon={CalendarClock}
+          tone="slate"
+          href="/appointments"
+        />
+      )}
+      {permissions.canView('invoices') && (
+        <StatCard
+          title="Total Revenue"
+          value={formatCurrency(totalRevenue, settings.general.currency)}
+          subtitle="Collected across invoices"
+          icon={DollarSign}
+          tone="emerald"
+          href="/invoices"
+        />
+      )}
     </section>
   );
 }

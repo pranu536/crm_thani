@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ExternalLink } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { AlertTriangle } from 'lucide-react';
 import { useForm, Controller, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -28,10 +29,28 @@ import {
   formatLeadStatusLabel,
 } from '@/lib/constants';
 import {
-  findDuplicateLeadByPhone,
+  findCrossEntityContactDuplicates,
+  isTodayOrFutureDate,
+  isTodayOrPastDate,
+  isValidDateString,
+  isValidNonZeroTime,
+  isValidOptionalCity,
+  isValidOptionalEmail,
+  isValidOptionalTextNoWhitespaceOnly,
+  isValidPersonName,
   isValidPhoneNumber,
+  normalizeEmail,
   normalizePhoneNumber,
+  parseTimeTo24Hour,
+  toLocalDateISO,
 } from '@/lib/followup-analytics';
+import {
+  checkRemoteContactDuplicate,
+  formatContactDuplicateError,
+  type RemoteContactDuplicateMatch,
+} from '@/lib/contact-duplicate-rpc';
+import { createClient } from '@/lib/supabase/client';
+import { DuplicateContactAlert } from '@/components/shared/duplicate-contact-alert';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -54,102 +73,244 @@ import {
 import { FormField } from '@/components/shared/form-field';
 import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
+import { TimePickerInput } from '@/components/shared/time-picker-input';
 
-const leadSchema = z
-  .object({
-    fullName: z.string().trim().min(2, 'Full name is required'),
-    email: z
-      .string()
-      .trim()
-      .refine(
-        (val) => !val || z.string().email().safeParse(val).success,
-        'Enter a valid email address'
-      )
-      .optional(),
-    phone: z
-      .string()
-      .trim()
-      .min(7, 'Phone number must be at least 7 digits')
-      .refine(
-        isValidPhoneNumber,
-        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only)'
-      ),
-    currentCity: z.string().trim().optional(),
-    age: z.string().optional(),
-    experienceLevel: z.string().optional(),
-    highestQualification: z.string().optional(),
-    interestedDestination: z.string().trim().min(2, 'Destination is required'),
-    interestedVisaType: z.string().trim().min(2, 'Visa category is required'),
-    serviceCategory: z.string().optional(),
-    serviceSubcategory: z.string().optional(),
-    serviceDetails: z.record(z.string(), z.string().optional()).optional(),
-    source: z.string().optional(),
-    referralName: z.string().trim().optional(),
-    partnerAgencyName: z.string().trim().optional(),
-    assignedCounsellorId: z.string().min(1, 'Assigned employee is required'),
-    stage: z.enum([
-      'New',
-      'Contacted',
-      'Interested',
-      'Documents Pending',
-      'Payment Pending',
-      'Converted',
-      'Lost',
-    ]),
-    status: z.enum(LEAD_STATUSES as [LeadStatus, ...LeadStatus[]]).optional(),
-    nextFollowUpAt: z.string().optional(),
-    nextFollowUpTime: z.string().optional(),
-    lostReason: z.string().optional(),
-    lostReasonNotes: z.string().optional(),
-    createdDate: z.string().optional(),
-    lastContactDate: z.string().optional(),
-    negotiationNotes: z.string().optional(),
-    notes: z.string().optional(),
-  })
-  .superRefine((data, ctx) => {
-    if (!data.assignedCounsellorId || data.assignedCounsellorId === 'UNASSIGNED') {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Assigned employee is required.',
-        path: ['assignedCounsellorId'],
-      });
-    }
-    const isTerminal = data.stage === 'Converted' || data.stage === 'Lost';
-    if (!isTerminal) {
-      if (!data.nextFollowUpAt?.trim()) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Next follow-up date is required.',
-          path: ['nextFollowUpAt'],
-        });
-      }
-      if (!data.nextFollowUpTime?.trim()) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Next follow-up time is required.',
-          path: ['nextFollowUpTime'],
-        });
-      }
-    }
-    if (data.stage === 'Lost') {
-      if (!data.lostReason?.trim()) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Lost reason is required when stage is Lost.',
-          path: ['lostReason'],
-        });
-      }
-      if (data.lostReason === 'Other' && (!data.lostReasonNotes || data.lostReasonNotes.trim().length < 3)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: 'Please provide an explanation when selecting Other.',
-          path: ['lostReasonNotes'],
-        });
-      }
-    }
-  });
+const VALID_LEAD_STAGE_SET = new Set<string>([
+  'New',
+  'Contacted',
+  'Interested',
+  'Documents Pending',
+  'Payment Pending',
+  'Converted',
+  'Lost',
+]);
 
-type LeadFormValues = z.infer<typeof leadSchema>;
+function buildLeadSchema(existingLead?: Lead | null) {
+  const isEditing = Boolean(existingLead);
+  return z
+    .object({
+      fullName: z.string().trim().min(2, 'Full name is required'),
+      email: z
+        .string()
+        .trim()
+        .refine(isValidOptionalEmail, 'Enter a valid email address')
+        .optional(),
+      phone: z
+        .string()
+        .trim()
+        .min(1, 'Phone number is required')
+        .refine(
+          isValidPhoneNumber,
+          'Enter a valid phone number (7–20 digits; numbers, +, spaces, hyphens, parentheses only)'
+        ),
+      currentCity: z.string().optional(),
+      age: z.string().optional(),
+      experienceLevel: z.string().optional(),
+      highestQualification: z.string().optional(),
+      interestedDestination: z.string().trim().min(2, 'Destination is required'),
+      interestedVisaType: z.string().trim().min(2, 'Visa category is required'),
+      serviceCategory: z.string().optional(),
+      serviceSubcategory: z.string().optional(),
+      serviceDetails: z.record(z.string(), z.string().optional()).optional(),
+      source: z.string().optional(),
+      referralName: z.string().optional(),
+      partnerAgencyName: z.string().optional(),
+      assignedCounsellorId: z.string().min(1, 'Assigned employee is required'),
+      stage: z.string().min(1, 'Lead stage is required'),
+      status: z.string().optional(),
+      nextFollowUpAt: z.string().optional(),
+      nextFollowUpTime: z.string().optional(),
+      lostReason: z.string().optional(),
+      lostReasonNotes: z.string().optional(),
+      createdDate: z.string().optional(),
+      lastContactDate: z.string().optional(),
+      negotiationNotes: z.string().optional(),
+      notes: z.string().optional(),
+    })
+    .superRefine((data, ctx) => {
+      const fullNameChanged =
+        !isEditing || data.fullName.trim() !== (existingLead?.fullName ?? '').trim();
+      if (fullNameChanged && !isValidPersonName(data.fullName)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'Full name may contain only letters, spaces, hyphens (-), and apostrophes (\').',
+          path: ['fullName'],
+        });
+      }
+
+      const cityChanged =
+        !isEditing || (data.currentCity ?? '') !== (existingLead?.currentCity ?? '');
+      if (data.currentCity !== undefined && data.currentCity !== '') {
+        if (data.currentCity.trim().length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Current city cannot contain only spaces.',
+            path: ['currentCity'],
+          });
+        } else if (cityChanged && !isValidOptionalCity(data.currentCity)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message:
+              'Enter a valid city name without numbers or invalid special characters.',
+            path: ['currentCity'],
+          });
+        }
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.highestQualification)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Qualification cannot contain only spaces.',
+          path: ['highestQualification'],
+        });
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.referralName)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Referral name cannot contain only spaces.',
+          path: ['referralName'],
+        });
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.partnerAgencyName)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Partner agency name cannot contain only spaces.',
+          path: ['partnerAgencyName'],
+        });
+      }
+
+      if (!data.assignedCounsellorId || data.assignedCounsellorId === 'UNASSIGNED') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Assigned employee is required.',
+          path: ['assignedCounsellorId'],
+        });
+      }
+
+      if (!data.stage || !VALID_LEAD_STAGE_SET.has(data.stage)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Lead stage is required.',
+          path: ['stage'],
+        });
+      }
+
+      if (data.status && !LEAD_STATUSES.includes(data.status as LeadStatus)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Select a valid lead status.',
+          path: ['status'],
+        });
+      }
+
+      const isTerminal = data.stage === 'Converted' || data.stage === 'Lost';
+      if (!isTerminal) {
+        const nextDate = data.nextFollowUpAt?.trim() ?? '';
+        if (!nextDate) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Next follow-up date is required.',
+            path: ['nextFollowUpAt'],
+          });
+        } else if (!isValidDateString(nextDate)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid next follow-up date.',
+            path: ['nextFollowUpAt'],
+          });
+        } else if (
+          (!isEditing || nextDate !== (existingLead?.nextFollowUpAt ?? '')) &&
+          !isTodayOrFutureDate(nextDate)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Next follow-up date must be today or a future date.',
+            path: ['nextFollowUpAt'],
+          });
+        }
+
+        const nextTime = data.nextFollowUpTime?.trim() ?? '';
+        if (!nextTime) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Next follow-up time is required.',
+            path: ['nextFollowUpTime'],
+          });
+        } else if (!isValidNonZeroTime(nextTime)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid non-zero follow-up time.',
+            path: ['nextFollowUpTime'],
+          });
+        }
+      }
+
+      if (data.createdDate?.trim() && !isValidDateString(data.createdDate.trim())) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a valid created date.',
+          path: ['createdDate'],
+        });
+      }
+
+      if (data.lastContactDate?.trim()) {
+        if (!isValidDateString(data.lastContactDate.trim())) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Enter a valid last contact date.',
+            path: ['lastContactDate'],
+          });
+        } else if (!isTodayOrPastDate(data.lastContactDate.trim())) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Last contact date cannot be in the future.',
+            path: ['lastContactDate'],
+          });
+        }
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.negotiationNotes)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Negotiation notes cannot contain only spaces.',
+          path: ['negotiationNotes'],
+        });
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.notes)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'General notes cannot contain only spaces.',
+          path: ['notes'],
+        });
+      }
+
+      if (data.stage === 'Lost') {
+        if (!data.lostReason?.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Lost reason is required when stage is Lost.',
+            path: ['lostReason'],
+          });
+        }
+        if (
+          data.lostReason === 'Other' &&
+          (!data.lostReasonNotes || data.lostReasonNotes.trim().length < 3)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Please provide an explanation when selecting Other.',
+            path: ['lostReasonNotes'],
+          });
+        }
+      }
+    });
+}
+
+type LeadFormValues = z.infer<ReturnType<typeof buildLeadSchema>>;
 
 interface LeadFormDialogProps {
   open: boolean;
@@ -158,6 +319,8 @@ interface LeadFormDialogProps {
   onSaved: (message: string) => void;
   onOpenExistingLead?: (lead: Lead) => void;
 }
+
+const QUALIFICATION_LIST = QUALIFICATION_LEVELS as readonly string[];
 
 export function LeadFormDialog({
   open,
@@ -168,6 +331,7 @@ export function LeadFormDialog({
 }: LeadFormDialogProps) {
   const {
     leads,
+    customers,
     counsellors,
     settings,
     permissions,
@@ -177,7 +341,37 @@ export function LeadFormDialog({
     markLeadAsLost,
     getCounsellorName,
   } = useCRM();
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+  const [submitErrorState, setSubmitErrorState] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
+  const [remoteEmailState, setRemoteEmailState] = useState<{
+    key: string;
+    match: RemoteContactDuplicateMatch | null;
+  } | null>(null);
+  const [remotePhoneState, setRemotePhoneState] = useState<{
+    key: string;
+    match: RemoteContactDuplicateMatch | null;
+  } | null>(null);
   const isEditing = Boolean(lead);
+  const formInstanceKey = `${open ? 'open' : 'closed'}:${lead?.id ?? 'new'}`;
+  const [customQualState, setCustomQualState] = useState<{
+    key: string;
+    enabled: boolean;
+  }>({ key: '', enabled: false });
+  const customQualMode =
+    customQualState.key === formInstanceKey
+      ? customQualState.enabled
+      : Boolean(
+          lead?.highestQualification &&
+            !QUALIFICATION_LIST.includes(lead.highestQualification)
+        );
+  const setCustomQualMode = (enabled: boolean) =>
+    setCustomQualState({ key: formInstanceKey, enabled });
+
+  const schema = useMemo(() => buildLeadSchema(lead), [lead]);
 
   const activeCounsellors = useMemo(
     () => counsellors.filter((c) => c.status === 'Active'),
@@ -203,9 +397,10 @@ export function LeadFormDialog({
     reset,
     setValue,
     setError,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<LeadFormValues>({
-    resolver: zodResolver(leadSchema),
+    resolver: zodResolver(schema),
     defaultValues: {
       fullName: '',
       email: '',
@@ -214,19 +409,19 @@ export function LeadFormDialog({
       age: '',
       experienceLevel: '',
       highestQualification: '',
-      interestedDestination: 'Canada',
-      interestedVisaType: 'Skilled Worker (PR)',
-      serviceCategory: settings.application.defaultServiceCategory,
+      interestedDestination: '',
+      interestedVisaType: '',
+      serviceCategory: '',
       serviceSubcategory: '',
       serviceDetails: {},
-      source: 'Website',
+      source: '',
       referralName: '',
       partnerAgencyName: '',
-      assignedCounsellorId: 'UNASSIGNED',
-      stage: 'New',
-      status: 'New',
+      assignedCounsellorId: '',
+      stage: '',
+      status: '',
       nextFollowUpAt: '',
-      nextFollowUpTime: '10:00',
+      nextFollowUpTime: '',
       lostReason: '',
       lostReasonNotes: '',
       createdDate: '',
@@ -236,26 +431,74 @@ export function LeadFormDialog({
     },
   });
 
+  const watchedEmail = useWatch({ control, name: 'email' });
   const watchedPhone = useWatch({ control, name: 'phone' });
   const watchedStage = useWatch({ control, name: 'stage' });
   const watchedLostReason = useWatch({ control, name: 'lostReason' });
   const watchedSource = useWatch({ control, name: 'source' });
+  const watchedQual = useWatch({ control, name: 'highestQualification' });
   const watchedServiceCategory = useWatch({ control, name: 'serviceCategory' });
   const watchedSubcategory = useWatch({ control, name: 'serviceSubcategory' });
   const watchedServiceDetails = useWatch({ control, name: 'serviceDetails' });
 
-  const duplicateLead = useMemo(
-    () => findDuplicateLeadByPhone(watchedPhone ?? '', leads, lead?.id),
-    [watchedPhone, leads, lead?.id]
+  const localDuplicates = useMemo(
+    () =>
+      findCrossEntityContactDuplicates(
+        { email: watchedEmail, phone: watchedPhone },
+        leads,
+        customers,
+        {
+          excludeLeadId: lead?.id,
+          excludeCustomerId: lead?.convertedCustomerId || undefined,
+        }
+      ),
+    [watchedEmail, watchedPhone, leads, customers, lead?.id, lead?.convertedCustomerId]
   );
 
-  const isDuplicateCollision =
-    Boolean(duplicateLead) &&
-    (!lead || normalizePhoneNumber(watchedPhone ?? '') !== normalizePhoneNumber(lead.phone));
+  const emailCollision = useMemo(() => {
+    if (!localDuplicates.emailMatch) return null;
+    if (lead && normalizeEmail(watchedEmail) === normalizeEmail(lead.email)) {
+      return null;
+    }
+    return localDuplicates.emailMatch;
+  }, [localDuplicates.emailMatch, lead, watchedEmail]);
+
+  const phoneCollision = useMemo(() => {
+    if (!localDuplicates.phoneMatch) return null;
+    if (lead && normalizePhoneNumber(watchedPhone ?? '') === normalizePhoneNumber(lead.phone)) {
+      return null;
+    }
+    return localDuplicates.phoneMatch;
+  }, [localDuplicates.phoneMatch, lead, watchedPhone]);
+
+  const isDuplicateCollision = Boolean(emailCollision || phoneCollision);
+
+  const currentEmailKey = `${formInstanceKey}:${normalizeEmail(watchedEmail)}`;
+  const currentPhoneKey = `${formInstanceKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
+  const currentSubmitKey = `${currentEmailKey}:${normalizePhoneNumber(watchedPhone ?? '')}`;
+
+  const submitError = submitErrorState?.key === currentSubmitKey ? submitErrorState.message : null;
+  const remoteEmailMatch =
+    remoteEmailState?.key === currentEmailKey ? remoteEmailState.match : null;
+  const remotePhoneMatch =
+    remotePhoneState?.key === currentPhoneKey ? remotePhoneState.match : null;
+
+  useEffect(() => {
+    if (errors.email?.type === 'manual') {
+      clearErrors('email');
+    }
+  }, [watchedEmail, clearErrors, errors.email?.type]);
+
+  useEffect(() => {
+    if (errors.phone?.type === 'manual') {
+      clearErrors('phone');
+    }
+  }, [watchedPhone, clearErrors, errors.phone?.type]);
 
   useEffect(() => {
     if (!open) return;
     if (lead) {
+      const existingQual = lead.highestQualification ?? '';
       reset({
         fullName: lead.fullName,
         email: lead.email ?? '',
@@ -263,20 +506,20 @@ export function LeadFormDialog({
         currentCity: lead.currentCity ?? '',
         age: lead.age !== undefined ? String(lead.age) : '',
         experienceLevel: lead.experienceLevel ?? '',
-        highestQualification: lead.highestQualification ?? '',
+        highestQualification: existingQual,
         interestedDestination: lead.interestedDestination,
         interestedVisaType: lead.interestedVisaType,
-        serviceCategory: lead.serviceCategory ?? settings.application.defaultServiceCategory,
+        serviceCategory: lead.serviceCategory ?? '',
         serviceSubcategory: lead.serviceSubcategory ?? '',
         serviceDetails: (lead.serviceDetails ?? {}) as Record<string, string | undefined>,
         source: lead.source ?? '',
         referralName: lead.referralName ?? '',
         partnerAgencyName: lead.partnerAgencyName ?? '',
-        assignedCounsellorId: lead.assignedCounsellorId || 'UNASSIGNED',
+        assignedCounsellorId: lead.assignedCounsellorId || '',
         stage: lead.stage,
-        status: lead.status,
+        status: lead.status ?? '',
         nextFollowUpAt: lead.nextFollowUpAt ?? '',
-        nextFollowUpTime: lead.nextFollowUpTime ?? '10:00',
+        nextFollowUpTime: lead.nextFollowUpTime ?? '',
         lostReason: lead.lostReason ?? '',
         lostReasonNotes: lead.lostReasonNotes ?? '',
         createdDate: lead.createdDate ?? '',
@@ -285,7 +528,6 @@ export function LeadFormDialog({
         notes: lead.notes ?? '',
       });
     } else {
-      const todayStr = new Date().toISOString().slice(0, 10);
       reset({
         fullName: '',
         email: '',
@@ -294,25 +536,23 @@ export function LeadFormDialog({
         age: '',
         experienceLevel: '',
         highestQualification: '',
-        interestedDestination: 'Canada',
-        interestedVisaType: 'Skilled Worker (PR)',
-        serviceCategory: settings.application.defaultServiceCategory,
+        interestedDestination: '',
+        interestedVisaType: '',
+        serviceCategory: '',
         serviceSubcategory: '',
         serviceDetails: {},
-        source: 'Website',
+        source: '',
         referralName: '',
         partnerAgencyName: '',
         assignedCounsellorId:
-          !permissions.canAssignLeads && currentCounsellor
-            ? currentCounsellor.id
-            : activeCounsellors[0]?.id ?? 'UNASSIGNED',
-        stage: 'New',
-        status: 'New',
-        nextFollowUpAt: todayStr,
-        nextFollowUpTime: '10:00',
+          !permissions.canAssignLeads && currentCounsellor ? currentCounsellor.id : '',
+        stage: '',
+        status: '',
+        nextFollowUpAt: '',
+        nextFollowUpTime: '',
         lostReason: '',
         lostReasonNotes: '',
-        createdDate: todayStr,
+        createdDate: '',
         lastContactDate: '',
         negotiationNotes: '',
         notes: '',
@@ -322,18 +562,88 @@ export function LeadFormDialog({
   }, [open, lead?.id, reset]);
 
   const onSubmit = async (values: LeadFormValues) => {
-    const dup = findDuplicateLeadByPhone(values.phone, leads, lead?.id);
-    if (dup && (!lead || normalizePhoneNumber(values.phone) !== normalizePhoneNumber(lead.phone))) {
-      setError('phone', {
+    const emailKeyAtSubmit = `${formInstanceKey}:${normalizeEmail(values.email)}`;
+    const phoneKeyAtSubmit = `${formInstanceKey}:${normalizePhoneNumber(values.phone)}`;
+    const submitKeyAtSubmit = `${emailKeyAtSubmit}:${normalizePhoneNumber(values.phone)}`;
+    setSubmitErrorState(null);
+
+    const checkEmail =
+      Boolean(normalizeEmail(values.email)) &&
+      (!lead || normalizeEmail(values.email) !== normalizeEmail(lead.email));
+    const checkPhone =
+      !lead || normalizePhoneNumber(values.phone) !== normalizePhoneNumber(lead.phone);
+
+    if (checkEmail || checkPhone) {
+      const localCheck = findCrossEntityContactDuplicates(
+        {
+          email: checkEmail ? values.email : undefined,
+          phone: checkPhone ? values.phone : undefined,
+        },
+        leads,
+        customers,
+        {
+          excludeLeadId: lead?.id,
+          excludeCustomerId: lead?.convertedCustomerId || undefined,
+        }
+      );
+
+      if (localCheck.emailMatch) {
+        setError('email', {
+          type: 'manual',
+          message: formatContactDuplicateError('email', localCheck.emailMatch),
+        });
+      }
+      if (localCheck.phoneMatch) {
+        setError('phone', {
+          type: 'manual',
+          message: formatContactDuplicateError('phone', localCheck.phoneMatch),
+        });
+      }
+      if (localCheck.emailMatch || localCheck.phoneMatch) {
+        return;
+      }
+
+      const remoteCheck = await checkRemoteContactDuplicate(supabase, {
+        email: checkEmail ? values.email : undefined,
+        phone: checkPhone ? values.phone : undefined,
+        excludeLeadId: lead?.id,
+        excludeCustomerId: lead?.convertedCustomerId || undefined,
+      });
+      if (remoteCheck.emailMatch || remoteCheck.phoneMatch) {
+        if (remoteCheck.emailMatch) {
+          setRemoteEmailState({ key: emailKeyAtSubmit, match: remoteCheck.emailMatch });
+          setError('email', {
+            type: 'manual',
+            message: formatContactDuplicateError('email', remoteCheck.emailMatch),
+          });
+        }
+        if (remoteCheck.phoneMatch) {
+          setRemotePhoneState({ key: phoneKeyAtSubmit, match: remoteCheck.phoneMatch });
+          setError('phone', {
+            type: 'manual',
+            message: formatContactDuplicateError('phone', remoteCheck.phoneMatch),
+          });
+        }
+        return;
+      }
+    }
+
+    if (customQualMode && !values.highestQualification?.trim()) {
+      setError('highestQualification', {
         type: 'manual',
-        message: `Phone number already belongs to "${dup.fullName}" (${dup.phone}).`,
+        message: 'Please enter the custom highest qualification.',
       });
       return;
     }
 
     const parsedAge = values.age?.trim() ? Number(values.age.trim()) : undefined;
     const normalizedSource = (values.source?.trim() || undefined) as LeadSource | undefined;
-    const isLostUpdate = isEditing && values.stage === 'Lost' && lead?.stage !== 'Lost';
+    const validatedStage = values.stage as LeadStage;
+    const isLostUpdate = isEditing && validatedStage === 'Lost' && lead?.stage !== 'Lost';
+    const normalizedFollowUpTime = values.nextFollowUpTime?.trim()
+      ? (parseTimeTo24Hour(values.nextFollowUpTime.trim()) ?? values.nextFollowUpTime.trim())
+      : undefined;
+
     const payload = {
       fullName: values.fullName.trim(),
       email: values.email?.trim() ?? '',
@@ -347,7 +657,9 @@ export function LeadFormDialog({
           : undefined,
       experienceLevel: values.experienceLevel?.trim() || undefined,
       highestQualification: values.highestQualification?.trim() || undefined,
-      serviceCategory: values.serviceCategory as ImmigrationServiceCategory | undefined,
+      serviceCategory: (values.serviceCategory?.trim() || undefined) as
+        | ImmigrationServiceCategory
+        | undefined,
       serviceSubcategory: values.serviceSubcategory?.trim() || undefined,
       serviceDetails: (values.serviceDetails ?? {}) as ServiceSpecificDetails,
       source: normalizedSource,
@@ -361,16 +673,16 @@ export function LeadFormDialog({
         values.assignedCounsellorId === 'UNASSIGNED'
           ? ''
           : values.assignedCounsellorId ?? '',
-      stage: isLostUpdate ? lead!.stage : values.stage,
-      status: values.status ?? lead?.status ?? 'New',
+      stage: isLostUpdate ? lead!.stage : validatedStage,
+      status: (values.status?.trim() || lead?.status || validatedStage) as LeadStatus,
       nextFollowUpAt:
-        values.stage === 'Converted' || values.stage === 'Lost'
+        validatedStage === 'Converted' || validatedStage === 'Lost'
           ? undefined
           : values.nextFollowUpAt?.trim() || undefined,
       nextFollowUpTime:
-        values.stage === 'Converted' || values.stage === 'Lost'
+        validatedStage === 'Converted' || validatedStage === 'Lost'
           ? undefined
-          : values.nextFollowUpTime?.trim() || undefined,
+          : normalizedFollowUpTime,
       createdDate: values.createdDate?.trim() ?? '',
       lastContactDate: values.lastContactDate?.trim() || undefined,
       negotiationNotes: values.negotiationNotes?.trim() || undefined,
@@ -387,18 +699,49 @@ export function LeadFormDialog({
             values.lostReasonNotes
           );
         }
-        onSaved(`Updated lead "${values.fullName}".`);
+        onSaved(`Updated lead "${values.fullName.trim()}".`);
       } else {
         await addLead(payload);
-        onSaved(`Added new lead "${values.fullName}".`);
+        onSaved(`Added new lead "${values.fullName.trim()}".`);
       }
       onOpenChange(false);
     } catch (err) {
-      onSaved(err instanceof Error ? err.message : 'Unable to save lead.');
+      setSubmitErrorState({
+        key: submitKeyAtSubmit,
+        message: err instanceof Error ? err.message : 'Unable to save lead.',
+      });
     }
   };
 
-  // New leads allow active stages; editing allows moving across active non-terminal stages or Lost (with reason)
+  const effectiveEmailAlert = emailCollision ?? remoteEmailMatch;
+  const effectivePhoneAlert = phoneCollision ?? remotePhoneMatch;
+
+  const handleOpenDuplicateMatch = (
+    match:
+      | {
+          entityType: 'Lead' | 'Client';
+          id: string | null;
+        }
+      | RemoteContactDuplicateMatch
+  ) => {
+    if (!match.id) return;
+    if (match.entityType === 'Lead') {
+      const existingLead = leads.find((l) => l.id === match.id);
+      if (existingLead && onOpenExistingLead) {
+        onOpenChange(false);
+        onOpenExistingLead(existingLead);
+        return;
+      }
+      onOpenChange(false);
+      router.push(`/leads?leadId=${match.id}`);
+      return;
+    }
+    onOpenChange(false);
+    router.push(`/clients?clientId=${match.id}`);
+  };
+
+  const todayISO = toLocalDateISO(new Date());
+
   const allowedFormStages: LeadStage[] = lead
     ? [
         lead.stage,
@@ -407,9 +750,17 @@ export function LeadFormDialog({
     : ['New', 'Contacted', 'Interested', 'Documents Pending', 'Payment Pending'];
   const editableStages = LEAD_STAGES.filter((s) => allowedFormStages.includes(s.id));
 
+  const qualSelectVal =
+    customQualMode || (watchedQual && !QUALIFICATION_LIST.includes(watchedQual))
+      ? '__CUSTOM__'
+      : watchedQual || '';
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto"
+      >
         <DialogHeader>
           <DialogTitle>{isEditing ? 'Edit Lead Details' : 'Add New Lead'}</DialogTitle>
           <DialogDescription>
@@ -420,6 +771,15 @@ export function LeadFormDialog({
         </DialogHeader>
 
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-900"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+              <span>{submitError}</span>
+            </div>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Full Name" htmlFor="lead-name" required error={errors.fullName?.message}>
               <Input id="lead-name" placeholder="Full name" {...register('fullName')} />
@@ -432,39 +792,51 @@ export function LeadFormDialog({
                 placeholder="name@company.com"
                 {...register('email')}
               />
+              {effectiveEmailAlert && (
+                <DuplicateContactAlert
+                  field="email"
+                  entityType={effectiveEmailAlert.entityType}
+                  fullName={effectiveEmailAlert.fullName}
+                  secondaryLabel={
+                    'secondaryLabel' in effectiveEmailAlert
+                      ? `${effectiveEmailAlert.secondaryLabel} · ${getCounsellorName(effectiveEmailAlert.assignedCounsellorId)}`
+                      : effectiveEmailAlert.clientCode || effectiveEmailAlert.stageOrStatus
+                  }
+                  canView={'canView' in effectiveEmailAlert ? effectiveEmailAlert.canView : true}
+                  onView={
+                    effectiveEmailAlert.id
+                      ? () => handleOpenDuplicateMatch(effectiveEmailAlert)
+                      : undefined
+                  }
+                />
+              )}
             </FormField>
 
             <FormField label="Phone Number" htmlFor="lead-phone" required error={errors.phone?.message}>
-              <Input id="lead-phone" placeholder="Phone number" {...register('phone')} />
-              {duplicateLead && (
-                <div className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <p className="font-semibold">Duplicate phone number detected</p>
-                      <p>
-                        Existing lead: <strong>{duplicateLead.fullName}</strong> ({duplicateLead.phone})
-                        {' · '}Assigned to{' '}
-                        <strong>{getCounsellorName(duplicateLead.assignedCounsellorId)}</strong>
-                      </p>
-                      {onOpenExistingLead && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          className="mt-1 h-7 border-amber-300 bg-white text-xs dark:border-amber-700 dark:bg-slate-900"
-                          onClick={() => {
-                            onOpenChange(false);
-                            onOpenExistingLead(duplicateLead);
-                          }}
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          Open Existing Lead
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                </div>
+              <Input
+                id="lead-phone"
+                type="tel"
+                inputMode="tel"
+                placeholder="Phone number (e.g. +91 9876543210)"
+                {...register('phone')}
+              />
+              {effectivePhoneAlert && (
+                <DuplicateContactAlert
+                  field="phone"
+                  entityType={effectivePhoneAlert.entityType}
+                  fullName={effectivePhoneAlert.fullName}
+                  secondaryLabel={
+                    'secondaryLabel' in effectivePhoneAlert
+                      ? `${effectivePhoneAlert.secondaryLabel} · ${getCounsellorName(effectivePhoneAlert.assignedCounsellorId)}`
+                      : effectivePhoneAlert.clientCode || effectivePhoneAlert.stageOrStatus
+                  }
+                  canView={'canView' in effectivePhoneAlert ? effectivePhoneAlert.canView : true}
+                  onView={
+                    effectivePhoneAlert.id
+                      ? () => handleOpenDuplicateMatch(effectivePhoneAlert)
+                      : undefined
+                  }
+                />
               )}
             </FormField>
 
@@ -501,8 +873,8 @@ export function LeadFormDialog({
                 control={control}
                 name="interestedVisaType"
                 render={({ field }) => (
-                  <Select value={field.value} onValueChange={field.onChange}>
-                    <SelectTrigger>
+                  <Select value={field.value || ''} onValueChange={field.onChange}>
+                    <SelectTrigger aria-label="Visa Category">
                       <SelectValue placeholder="Select visa category" />
                     </SelectTrigger>
                     <SelectContent>
@@ -523,16 +895,18 @@ export function LeadFormDialog({
                 name="serviceCategory"
                 render={({ field }) => (
                   <Select
-                    value={field.value ?? settings.application.defaultServiceCategory}
+                    value={field.value || ''}
                     onValueChange={(nextVal) => {
-                      field.onChange(nextVal);
+                      const resolved = nextVal === '__NONE__' ? '' : nextVal;
+                      field.onChange(resolved);
                       setValue('serviceSubcategory', '');
                     }}
                   >
                     <SelectTrigger aria-label="Service Category">
-                      <SelectValue placeholder="Select service" />
+                      <SelectValue placeholder="Select service category" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
                       {availableServices.map((svc) => (
                         <SelectItem key={svc} value={svc}>
                           {svc}
@@ -561,7 +935,7 @@ export function LeadFormDialog({
                 name="experienceLevel"
                 render={({ field }) => (
                   <Select
-                    value={field.value || '__NONE__'}
+                    value={field.value || ''}
                     onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
                   >
                     <SelectTrigger aria-label="Work Experience">
@@ -580,29 +954,54 @@ export function LeadFormDialog({
               />
             </FormField>
 
-            <FormField label="Highest Qualification">
-              <Controller
-                control={control}
-                name="highestQualification"
-                render={({ field }) => (
-                  <Select
-                    value={field.value || '__NONE__'}
-                    onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
-                  >
-                    <SelectTrigger aria-label="Highest Qualification">
-                      <SelectValue placeholder="Select qualification" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__NONE__">Not specified</SelectItem>
-                      {QUALIFICATION_LEVELS.map((qual) => (
-                        <SelectItem key={qual} value={qual}>
-                          {qual}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
+            <FormField
+              label="Highest Qualification"
+              error={errors.highestQualification?.message}
+            >
+              <Select
+                value={qualSelectVal}
+                onValueChange={(v) => {
+                  clearErrors('highestQualification');
+                  if (v === '__NONE__') {
+                    setCustomQualMode(false);
+                    setValue('highestQualification', '');
+                  } else if (v === '__CUSTOM__') {
+                    setCustomQualMode(true);
+                    if (!watchedQual || QUALIFICATION_LIST.includes(watchedQual)) {
+                      setValue('highestQualification', '');
+                    }
+                  } else {
+                    setCustomQualMode(false);
+                    setValue('highestQualification', v);
+                  }
+                }}
+              >
+                <SelectTrigger aria-label="Highest Qualification">
+                  <SelectValue placeholder="Select qualification" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__NONE__">Not specified</SelectItem>
+                  {QUALIFICATION_LEVELS.map((qual) => (
+                    <SelectItem key={qual} value={qual}>
+                      {qual}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="__CUSTOM__">Custom</SelectItem>
+                </SelectContent>
+              </Select>
+              {qualSelectVal === '__CUSTOM__' && (
+                <Input
+                  id="lead-custom-qualification"
+                  className="mt-2"
+                  placeholder="Enter custom highest qualification"
+                  aria-label="Custom Highest Qualification"
+                  value={watchedQual ?? ''}
+                  onChange={(e) => {
+                    clearErrors('highestQualification');
+                    setValue('highestQualification', e.target.value, { shouldDirty: true });
+                  }}
+                />
+              )}
             </FormField>
 
             <FormField label="Lead Source" error={errors.source?.message}>
@@ -611,7 +1010,7 @@ export function LeadFormDialog({
                 name="source"
                 render={({ field }) => (
                   <Select
-                    value={field.value || '__NONE__'}
+                    value={field.value || ''}
                     onValueChange={(v) => {
                       const next = v === '__NONE__' ? '' : v;
                       field.onChange(next);
@@ -674,12 +1073,11 @@ export function LeadFormDialog({
                     control={control}
                     name="assignedCounsellorId"
                     render={({ field }) => (
-                      <Select value={field.value ?? 'UNASSIGNED'} onValueChange={field.onChange}>
+                      <Select value={field.value || ''} onValueChange={field.onChange}>
                         <SelectTrigger aria-label="Assigned Employee">
-                          <SelectValue placeholder="Unassigned" />
+                          <SelectValue placeholder="Select employee" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="UNASSIGNED">Unassigned</SelectItem>
                           {selectableCounsellors.map((c) => (
                             <SelectItem key={c.id} value={c.id}>
                               {c.name}
@@ -702,10 +1100,9 @@ export function LeadFormDialog({
                           >
                             Add an employee
                           </Link>{' '}
-                          or{' '}
+                          first.
                         </>
                       )}
-                      leave unassigned.
                     </p>
                   )}
                 </>
@@ -722,12 +1119,12 @@ export function LeadFormDialog({
                 name="stage"
                 render={({ field }) => (
                   <Select
-                    value={field.value ?? 'New'}
+                    value={field.value || ''}
                     onValueChange={field.onChange}
-                    disabled={editableStages.length <= 1}
+                    disabled={isEditing && editableStages.length <= 1}
                   >
                     <SelectTrigger aria-label="Lead Stage">
-                      <SelectValue />
+                      <SelectValue placeholder="Select lead stage" />
                     </SelectTrigger>
                     <SelectContent>
                       {editableStages.map((s) => (
@@ -749,7 +1146,12 @@ export function LeadFormDialog({
                   required
                   error={errors.nextFollowUpAt?.message}
                 >
-                  <Input id="lead-next-fu-date" type="date" {...register('nextFollowUpAt')} />
+                  <Input
+                    id="lead-next-fu-date"
+                    type="date"
+                    min={isEditing ? undefined : todayISO}
+                    {...register('nextFollowUpAt')}
+                  />
                 </FormField>
 
                 <FormField
@@ -758,7 +1160,19 @@ export function LeadFormDialog({
                   required
                   error={errors.nextFollowUpTime?.message}
                 >
-                  <Input id="lead-next-fu-time" type="time" {...register('nextFollowUpTime')} />
+                  <Controller
+                    control={control}
+                    name="nextFollowUpTime"
+                    render={({ field }) => (
+                      <TimePickerInput
+                        id="lead-next-fu-time"
+                        ariaLabel="Next Follow-up Time"
+                        value={field.value}
+                        onChange={field.onChange}
+                        placeholder="Select follow-up time"
+                      />
+                    )}
+                  />
                 </FormField>
               </>
             )}
@@ -806,12 +1220,20 @@ export function LeadFormDialog({
                 control={control}
                 name="status"
                 render={({ field }) => (
-                  <Select value={field.value ?? 'New'} onValueChange={field.onChange}>
-                    <SelectTrigger>
+                  <Select
+                    value={field.value || ''}
+                    onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
+                  >
+                    <SelectTrigger aria-label="Lead Status">
                       <SelectValue placeholder="Select status" />
                     </SelectTrigger>
                     <SelectContent>
-                      {LEAD_STATUSES.map((status) => (
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
+                      {LEAD_STATUSES.filter(
+                        (status) =>
+                          (status !== 'Converted' && status !== 'Lost') ||
+                          lead?.status === status
+                      ).map((status) => (
                         <SelectItem key={status} value={status}>
                           {formatLeadStatusLabel(status)}
                         </SelectItem>
@@ -827,7 +1249,7 @@ export function LeadFormDialog({
               htmlFor="lead-date"
               error={errors.createdDate?.message}
             >
-              <Input id="lead-date" type="date" {...register('createdDate')} />
+              <Input id="lead-date" type="date" max="2100-12-31" {...register('createdDate')} />
             </FormField>
 
             <FormField
@@ -835,7 +1257,12 @@ export function LeadFormDialog({
               htmlFor="lead-last-contact"
               error={errors.lastContactDate?.message}
             >
-              <Input id="lead-last-contact" type="date" {...register('lastContactDate')} />
+              <Input
+                id="lead-last-contact"
+                type="date"
+                max={todayISO}
+                {...register('lastContactDate')}
+              />
             </FormField>
           </div>
 

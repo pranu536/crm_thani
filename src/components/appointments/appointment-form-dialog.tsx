@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { CalendarDays } from 'lucide-react';
 import type { Appointment, AppointmentStatus, AppointmentType } from '@/types';
 import { APPOINTMENT_STATUSES, APPOINTMENT_TYPES } from '@/lib/constants';
+import { isValidFlexibleTime } from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -33,7 +34,11 @@ const appointmentSchema = z.object({
   customerId: z.string().min(1, 'Select a client'),
   counsellorId: z.string().min(1, 'Select an employee'),
   date: z.string().min(1, 'Date is required'),
-  time: z.string().trim().min(2, 'Time is required'),
+  time: z
+    .string()
+    .trim()
+    .min(1, 'Time is required')
+    .refine(isValidFlexibleTime, 'Enter a valid time (e.g. 10:30 AM or 14:30)'),
   type: z.enum(APPOINTMENT_TYPES as [AppointmentType, ...AppointmentType[]]),
   locationOrLink: z.string().trim().min(2, 'Location or meeting link is required'),
   status: z.enum(APPOINTMENT_STATUSES as [AppointmentStatus, ...AppointmentStatus[]]),

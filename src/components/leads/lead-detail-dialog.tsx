@@ -21,7 +21,11 @@ import {
   LEAD_STAGES,
   formatLeadStageLabel,
 } from '@/lib/constants';
-import { formatOverdueDuration, parseFollowUpTimestamp } from '@/lib/followup-analytics';
+import {
+  formatOverdueDuration,
+  formatTime24To12Hour,
+  parseFollowUpTimestamp,
+} from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -97,7 +101,6 @@ export function LeadDetailDialog({
     (d) => !d.isArchivedVersion && d.entityType === 'lead' && d.entityId === liveLead.id
   ).length;
 
-  const todayISO = isClient ? new Date().toISOString().slice(0, 10) : '';
   const leadActivities = activities.filter((a) => a.entityId === liveLead.id);
   const leadFollowUps = followUps
     .filter(
@@ -147,7 +150,10 @@ export function LeadDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[920px] max-h-[90vh] overflow-y-auto overflow-x-hidden">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[920px] max-h-[90vh] overflow-y-auto overflow-x-hidden"
+      >
         <DialogHeader className="pr-8">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -181,7 +187,7 @@ export function LeadDetailDialog({
 
           <TabsContent value="overview" className="min-w-0 space-y-5">
           {/* Confirm Conversion Info Banner */}
-          {(liveLead.stage === 'Converted' || convertedCustomer) && (
+          {(convertedCustomer || liveLead.convertedCustomerId) ? (
             <div className="flex flex-col gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 p-3.5 dark:border-emerald-800/70 dark:bg-emerald-950/50 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -201,7 +207,19 @@ export function LeadDetailDialog({
                 </Link>
               </Button>
             </div>
-          )}
+          ) : liveLead.stage === 'Converted' ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-amber-300 bg-amber-50/90 p-3.5 dark:border-amber-800/70 dark:bg-amber-950/50 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="text-xs text-amber-900 dark:text-amber-200">
+                  <p className="font-semibold">Stage Marked Converted — No Client Record Linked</p>
+                  <p className="text-amber-800 dark:text-amber-300">
+                    This legacy lead has stage &quot;Converted&quot; without a linked Client record. Use Convert to Client if genuine, or review its status.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : null}
 
           {/* Rejection Reason Card */}
           {(liveLead.stage === 'Lost' || liveLead.lostReason) && (
@@ -346,7 +364,7 @@ export function LeadDetailDialog({
                       }
                     >
                       {liveLead.nextFollowUpAt
-                        ? `${formatDate(liveLead.nextFollowUpAt)}${liveLead.nextFollowUpTime ? ` at ${liveLead.nextFollowUpTime}` : ''}${overdueMinutes > 0 ? ` · ${formatOverdueDuration(overdueMinutes)}` : ''}`
+                        ? `${formatDate(liveLead.nextFollowUpAt)}${liveLead.nextFollowUpTime ? ` at ${formatTime24To12Hour(liveLead.nextFollowUpTime)}` : ''}${overdueMinutes > 0 ? ` · ${formatOverdueDuration(overdueMinutes)}` : ''}`
                         : 'Not scheduled yet'}
                     </div>
                   </div>
@@ -418,19 +436,15 @@ export function LeadDetailDialog({
                       Boolean(now) &&
                       fuMs !== null &&
                       fuMs < now!.getTime();
-                    const isDueToday =
-                      fu.status !== 'Completed' &&
-                      !isOverdue &&
-                      Boolean(todayISO) &&
-                      fu.followUpDate === todayISO;
                     const displayStatus =
                       fu.status === 'Completed'
                         ? 'Completed'
-                        : isOverdue || fu.status === 'Overdue'
+                        : fu.status === 'Overdue' || isOverdue
                           ? 'Overdue'
-                          : isDueToday
-                            ? 'Due Today'
-                            : 'Pending';
+                          : fu.status;
+                    const canEditItem =
+                      permissions.canEdit('leads') &&
+                      (permissions.isAdmin || fu.status !== 'Completed');
 
                     return (
                       <div
@@ -445,7 +459,7 @@ export function LeadDetailDialog({
                               <Clock className="h-3.5 w-3.5 text-slate-400" />
                             )}
                             {fu.type} · {formatDate(fu.followUpDate)}
-                            {fu.followUpTime ? ` (${fu.followUpTime})` : ''}
+                            {fu.followUpTime ? ` (${formatTime24To12Hour(fu.followUpTime)})` : ''}
                           </span>
                           <StatusBadge status={displayStatus} />
                         </div>
@@ -466,7 +480,7 @@ export function LeadDetailDialog({
                             {fu.assignedCounsellorName}
                           </span>
                           <div className="flex items-center gap-1">
-                            {fu.status !== 'Completed' && permissions.canEdit('leads') && (
+                            {canEditItem && (
                               <Button
                                 type="button"
                                 size="sm"
@@ -474,7 +488,7 @@ export function LeadDetailDialog({
                                 className="h-6 px-2 text-[11px] text-blue-700 border-blue-200 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300"
                                 onClick={() => onEditFollowUp(liveLead, fu)}
                               >
-                                Complete Activity
+                                {fu.status === 'Completed' ? 'Edit Follow-up' : 'Update Activity'}
                               </Button>
                             )}
                           </div>
@@ -588,16 +602,19 @@ export function LeadDetailDialog({
               Mark Lost
             </Button>
           )}
-          {permissions.canEdit('leads') && allowedNext.includes('Converted') && (
-            <Button
-              type="button"
-              className="bg-emerald-600 hover:bg-emerald-700"
-              onClick={() => onRequestWon(liveLead)}
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              Mark Converted
-            </Button>
-          )}
+          {permissions.canEdit('leads') &&
+            !convertedCustomer &&
+            (allowedNext.includes('Converted') ||
+              (liveLead.stage === 'Converted' && !liveLead.convertedCustomerId)) && (
+              <Button
+                type="button"
+                className="bg-emerald-600 hover:bg-emerald-700"
+                onClick={() => onRequestWon(liveLead)}
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                Mark Converted
+              </Button>
+            )}
           {permissions.canEdit('leads') && (
             <Button
               type="button"

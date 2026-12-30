@@ -23,6 +23,7 @@ import {
 import type { Counsellor } from '@/types';
 import { COUNSELLOR_STATUSES } from '@/lib/constants';
 import { hasLeadManageAllPermission } from '@/lib/permissions';
+import { computePortfolioSummaryCounts } from '@/lib/followup-analytics';
 import { cn } from '@/lib/utils';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
@@ -135,8 +136,10 @@ export function CounsellorsView() {
   }, [counsellors, leads, customers, search, statusFilter, departmentFilter, roleFilter]);
 
   const activeCounsellors = counsellors.filter((c) => c.status === 'Active').length;
-  const totalAssignedLeads = leads.length;
-  const totalAssignedCustomers = customers.length;
+  const portfolioCounts = useMemo(
+    () => computePortfolioSummaryCounts(leads, customers, counsellors),
+    [leads, customers, counsellors]
+  );
   const canManageEmployees =
     permissions.canManageCounsellors || permissions.canCreate('employees');
   const canEditEmployees =
@@ -218,15 +221,15 @@ export function CounsellorsView() {
         />
         <StatCard
           title="Assigned Leads"
-          value={totalAssignedLeads}
-          subtitle="Active pipeline enquiries"
+          value={portfolioCounts.assignedLeadsTotal}
+          subtitle={`${portfolioCounts.assignedActiveLeads} active · ${portfolioCounts.assignedClosedLeads} closed · ${portfolioCounts.unassignedLeads} unassigned`}
           icon={UserPlus}
           tone="blue"
         />
         <StatCard
           title="Managed Clients"
-          value={totalAssignedCustomers}
-          subtitle="Active client portfolios"
+          value={portfolioCounts.managedClients}
+          subtitle={`${portfolioCounts.managedClients} active assigned · ${portfolioCounts.unassignedClients} unassigned (${portfolioCounts.totalClients} total)`}
           icon={Users}
           tone="indigo"
         />
@@ -563,6 +566,7 @@ export function CounsellorsView() {
         onOpenChange={setFormOpen}
         counsellor={editingCounsellor}
         onSaved={(message) => setNotice(message)}
+        onOpenExistingCounsellor={(existing) => setViewingCounsellor(existing)}
       />
 
       <CounsellorProfileDialog

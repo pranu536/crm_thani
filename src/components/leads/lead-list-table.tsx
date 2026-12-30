@@ -2,10 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowDown,
   ArrowRightLeft,
-  ArrowUp,
-  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Edit,
@@ -14,7 +11,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { Lead } from '@/types';
-import type { LeadFollowUpTrackingItem } from '@/lib/followup-analytics';
+import {
+  formatTime24To12Hour,
+  type LeadFollowUpTrackingItem,
+} from '@/lib/followup-analytics';
 import { canAccessLead } from '@/lib/rbac';
 import { cn } from '@/lib/utils';
 import { useCRM } from '@/context/crm-context';
@@ -52,24 +52,6 @@ function formatDayMonthYear(value?: string): string {
   }).format(parsed);
 }
 
-function formatTime12Hour(timeStr?: string): string {
-  if (!timeStr) return '';
-  const trimmed = timeStr.trim();
-  if (!trimmed) return '';
-  if (/(am|pm)$/i.test(trimmed)) return trimmed.toUpperCase();
-  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(trimmed);
-  if (match) {
-    const hours = Number(match[1]);
-    const minutes = Number(match[2]);
-    if (hours >= 0 && hours <= 23 && minutes >= 0 && minutes <= 59) {
-      const period = hours >= 12 ? 'PM' : 'AM';
-      const h12 = hours % 12 === 0 ? 12 : hours % 12;
-      return `${String(h12).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${period}`;
-    }
-  }
-  return trimmed;
-}
-
 function formatCreatedDateTime(createdDate?: string, createdAt?: string): {
   dateLabel: string;
   timeLabel: string;
@@ -98,19 +80,11 @@ function formatCreatedDateTime(createdDate?: string, createdAt?: string): {
   };
 }
 
-export type LeadSortColumn =
-  | 'fullName'
-  | 'source'
-  | 'assignedEmployee'
-  | 'stage'
-  | 'nextFollowUpDate'
-  | 'followUpStatus'
-  | 'createdDate';
-
 interface LeadListTableProps {
   leads: Lead[];
   trackingByLeadId: Map<string, LeadFollowUpTrackingItem>;
-  completedLeadIds: Set<string>;
+  completedLeadIds?: Set<string>;
+  filterResetKey?: string;
   onView: (lead: Lead) => void;
   onEdit: (lead: Lead) => void;
   onAddFollowUp: (lead: Lead) => void;
@@ -118,185 +92,67 @@ interface LeadListTableProps {
   onDelete: (lead: Lead) => void;
 }
 
-function getStatusSortRank(
-  lead: Lead,
-  track: LeadFollowUpTrackingItem | undefined,
-  hasCompletedHistory: boolean
-): number {
-  if (lead.stage === 'Converted') return 5;
-  if (lead.stage === 'Lost') return 6;
-  if (!track) return 4;
-  if (track.bucket === 'overdue') return 0;
-  if (track.bucket === 'due_today') return 1;
-  if (track.bucket === 'completed_today') return 2;
-  if (track.bucket === 'upcoming') return hasCompletedHistory ? 2 : 3;
-  return 4;
-}
-
 export function LeadListTable({
   leads,
   trackingByLeadId,
-  completedLeadIds,
+  filterResetKey,
   onView,
   onEdit,
   onAddFollowUp,
   onRequestReassign,
   onDelete,
 }: LeadListTableProps) {
-  const { permissions, session, getCounsellorName } = useCRM();
-  const [sortCol, setSortCol] = useState<LeadSortColumn>('createdDate');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
-  const [page, setPage] = useState(1);
+  const { customers, permissions, session, getCounsellorName } = useCRM();
+  const linkedClientLeadIds = useMemo(
+    () =>
+      new Set(
+        customers
+          .map((c) => c.sourceLeadId)
+          .filter((id): id is string => Boolean(id))
+      ),
+    [customers]
+  );
+  const activeFilterKey = filterResetKey ?? '';
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: activeFilterKey,
+    page: 1,
+  });
   const [pageSize, setPageSize] = useState(15);
-
-  const handleSort = (col: LeadSortColumn) => {
-    setPage(1);
-    if (sortCol === col) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortCol(col);
-      setSortDir(col === 'createdDate' ? 'desc' : 'asc');
-    }
+  const page = pageState.key === activeFilterKey ? pageState.page : 1;
+  const setPage = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const basePage = prev.key === activeFilterKey ? prev.page : 1;
+      const nextPage = typeof updater === 'function' ? updater(basePage) : updater;
+      return { key: activeFilterKey, page: nextPage };
+    });
   };
 
   const sortedLeads = useMemo(() => {
-    const dir = sortDir === 'asc' ? 1 : -1;
-    return [...leads].sort((a, b) => {
-      let cmp = 0;
-      switch (sortCol) {
-        case 'fullName':
-          cmp = a.fullName.localeCompare(b.fullName);
-          break;
-        case 'source':
-          cmp = (a.source ?? '').localeCompare(b.source ?? '');
-          break;
-        case 'assignedEmployee':
-          cmp = getCounsellorName(a.assignedCounsellorId).localeCompare(
-            getCounsellorName(b.assignedCounsellorId)
-          );
-          break;
-        case 'stage':
-          cmp = a.stage.localeCompare(b.stage);
-          break;
-        case 'nextFollowUpDate': {
-          const aNext = `${a.nextFollowUpAt ?? '9999-12-31'} ${a.nextFollowUpTime ?? '23:59'}`;
-          const bNext = `${b.nextFollowUpAt ?? '9999-12-31'} ${b.nextFollowUpTime ?? '23:59'}`;
-          cmp = aNext.localeCompare(bNext);
-          break;
-        }
-        case 'followUpStatus': {
-          const aRank = getStatusSortRank(
-            a,
-            trackingByLeadId.get(a.id),
-            completedLeadIds.has(a.id)
-          );
-          const bRank = getStatusSortRank(
-            b,
-            trackingByLeadId.get(b.id),
-            completedLeadIds.has(b.id)
-          );
-          cmp = aRank - bRank;
-          break;
-        }
-        case 'createdDate':
-        default: {
-          const aCreated = a.createdAt ?? a.createdDate;
-          const bCreated = b.createdAt ?? b.createdDate;
-          cmp = aCreated.localeCompare(bCreated);
-          break;
-        }
-      }
-      if (cmp !== 0) return cmp * dir;
-      return (b.createdAt ?? b.createdDate).localeCompare(a.createdAt ?? a.createdDate);
-    });
-  }, [leads, sortCol, sortDir, getCounsellorName, trackingByLeadId, completedLeadIds]);
+    return [...leads].sort((a, b) =>
+      (b.createdAt ?? b.createdDate).localeCompare(a.createdAt ?? a.createdDate)
+    );
+  }, [leads]);
 
   const totalPages = Math.max(1, Math.ceil(sortedLeads.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
   const pagedLeads = sortedLeads.slice(startIdx, startIdx + pageSize);
 
-  const renderSortIcon = (col: LeadSortColumn) => {
-    if (sortCol !== col) {
-      return <ArrowUpDown className="ml-1 inline h-3 w-3 opacity-45" />;
-    }
-    return sortDir === 'asc' ? (
-      <ArrowUp className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
-    ) : (
-      <ArrowDown className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
-    );
-  };
-
   return (
     <Card className="overflow-hidden">
-      <div className="overflow-x-auto">
-        <Table>
+      <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('fullName')}
-                  className="inline-flex items-center font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Lead Name {renderSortIcon('fullName')}
-                </button>
+              <TableHead>Lead Name</TableHead>
+              <TableHead className="whitespace-nowrap">Phone / Lead Source</TableHead>
+              <TableHead className="whitespace-nowrap">Assigned Employee</TableHead>
+              <TableHead className="whitespace-nowrap">Lead Stage</TableHead>
+              <TableHead className="whitespace-nowrap">Next Follow-up</TableHead>
+              <TableHead className="whitespace-nowrap">Follow-up Status</TableHead>
+              <TableHead className="whitespace-nowrap">Created Date</TableHead>
+              <TableHead className="min-w-[205px] pl-3 pr-4 text-right whitespace-nowrap">
+                Actions
               </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('source')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Phone / Lead Source {renderSortIcon('source')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('assignedEmployee')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Assigned Employee {renderSortIcon('assignedEmployee')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('stage')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Lead Stage {renderSortIcon('stage')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('nextFollowUpDate')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Next Follow-up {renderSortIcon('nextFollowUpDate')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('followUpStatus')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Follow-up Status {renderSortIcon('followUpStatus')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('createdDate')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Created Date {renderSortIcon('createdDate')}
-                </button>
-              </TableHead>
-              <TableHead className="text-right whitespace-nowrap">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -318,17 +174,27 @@ export function LeadListTable({
                 const isTerminal = lead.stage === 'Converted' || lead.stage === 'Lost';
                 const nextDate = track?.scheduledDate || lead.nextFollowUpAt || '';
                 const nextTime = track?.scheduledTime || lead.nextFollowUpTime || '';
-                const nextTimeFormatted = formatTime12Hour(nextTime);
+                const nextTimeFormatted = nextTime ? formatTime24To12Hour(nextTime) : '';
                 const createdFormatted = formatCreatedDateTime(
                   lead.createdDate,
                   lead.createdAt
                 );
 
+                const isGenuinelyConverted =
+                  lead.stage === 'Converted' &&
+                  (Boolean(lead.convertedCustomerId) || linkedClientLeadIds.has(lead.id));
+
                 let statusBadgeNode: React.ReactNode;
-                if (lead.stage === 'Converted') {
+                if (isGenuinelyConverted) {
                   statusBadgeNode = (
                     <span className="inline-flex items-center whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300">
                       Completed (Converted)
+                    </span>
+                  );
+                } else if (lead.stage === 'Converted') {
+                  statusBadgeNode = (
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300">
+                      No Client Linked
                     </span>
                   );
                 } else if (lead.stage === 'Lost') {
@@ -358,7 +224,7 @@ export function LeadListTable({
                 } else if (track?.bucket === 'upcoming') {
                   statusBadgeNode = (
                     <span className="inline-flex items-center whitespace-nowrap rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700 dark:border-blue-800/70 dark:bg-blue-950/40 dark:text-blue-300">
-                      Upcoming
+                      {track.activeFollowUp?.status === 'Pending' ? 'Pending' : 'Upcoming'}
                     </span>
                   );
                 } else {
@@ -393,9 +259,16 @@ export function LeadListTable({
                               title={track?.overdueLabel}
                             />
                           )}
-                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onView(lead);
+                            }}
+                            className="text-left font-semibold text-slate-900 hover:text-blue-600 hover:underline dark:text-slate-100 dark:hover:text-blue-400 cursor-pointer"
+                          >
                             {lead.fullName}
-                          </span>
+                          </button>
                         </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {lead.interestedDestination} · {lead.interestedVisaType}
@@ -455,28 +328,28 @@ export function LeadListTable({
                         )}
                       </div>
                     </TableCell>
-                    <TableCell className="text-right whitespace-nowrap">
+                    <TableCell className="min-w-[205px] pl-3 pr-4 text-right whitespace-nowrap">
                       <div
-                        className="inline-flex items-center justify-end gap-1"
+                        className="flex items-center justify-end gap-1.5 whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Button
                           type="button"
                           size="icon"
                           variant="ghost"
-                          className="h-7 w-7"
+                          className="h-8 w-8 shrink-0"
                           title="View Lead Details"
                           aria-label={`View ${lead.fullName}`}
                           onClick={() => onView(lead)}
                         >
-                          <Eye className="h-3.5 w-3.5" />
+                          <Eye className="h-4 w-4" />
                         </Button>
                         {!isTerminal && canEditLead && (
                           <Button
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="h-7 px-2 text-[11px]"
+                            className="h-7 shrink-0 px-2 text-[11px]"
                             onClick={() => onAddFollowUp(lead)}
                           >
                             <PhoneCall className="mr-1 h-3 w-3" />
@@ -488,7 +361,7 @@ export function LeadListTable({
                             type="button"
                             size="icon"
                             variant="ghost"
-                            className="h-7 w-7"
+                            className="h-8 w-8 shrink-0"
                             title="Edit Lead"
                             aria-label={`Edit ${lead.fullName}`}
                             onClick={() => onEdit(lead)}
@@ -501,7 +374,7 @@ export function LeadListTable({
                             type="button"
                             size="icon"
                             variant="ghost"
-                            className="h-7 w-7"
+                            className="h-8 w-8 shrink-0"
                             title="Reassign Employee"
                             aria-label={`Reassign ${lead.fullName}`}
                             onClick={() => onRequestReassign(lead)}
@@ -514,7 +387,7 @@ export function LeadListTable({
                             type="button"
                             size="icon"
                             variant="ghost"
-                            className="h-7 w-7 text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/60"
+                            className="h-8 w-8 shrink-0 text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/60"
                             title="Delete Lead"
                             aria-label={`Delete ${lead.fullName}`}
                             onClick={() => onDelete(lead)}
@@ -530,7 +403,6 @@ export function LeadListTable({
             )}
           </TableBody>
         </Table>
-      </div>
 
       {/* Pagination Bar */}
       <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50/70 px-4 py-3 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300">

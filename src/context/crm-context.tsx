@@ -19,6 +19,7 @@ import type {
   DocumentTypeOption,
   EmployeePermissionMap,
   FollowUp,
+  FollowUpStatus,
   FollowUpType,
   GlobalModuleAvailability,
   Invoice,
@@ -44,10 +45,17 @@ import {
   type DbDocumentNumberingRow,
 } from '@/lib/document-numbering';
 import {
+  checkRemoteContactDuplicate,
+  firstDuplicateErrorMessage,
+} from '@/lib/contact-duplicate-rpc';
+import {
+  findCrossEntityContactDuplicates,
+  findDuplicateCounsellor,
   findDuplicateFollowUpActivity,
-  findDuplicateLeadByPhone,
   isValidPhoneNumber,
+  normalizeEmail,
   normalizePhoneNumber,
+  toLocalDateISO,
 } from '@/lib/followup-analytics';
 import {
   DEFAULT_DOCUMENT_CHECKLIST_TEMPLATES,
@@ -135,7 +143,12 @@ interface CRMContextValue {
     nextFollowUpTime?: string;
     lostReason?: LostReason;
     lostNotes?: string;
+    status?: FollowUpStatus;
+    followUpId?: string;
   }) => Promise<FollowUp>;
+  readNotificationIds: string[];
+  markNotificationRead: (notificationId: string) => Promise<void>;
+  markAllNotificationsRead: (notificationIds: string[]) => Promise<void>;
   deleteLead: (id: string) => Promise<void>;
   findMatchingCustomerForLead: (lead: Lead) => Customer | null;
   convertLeadToCustomer: (
@@ -272,13 +285,14 @@ const UNAUTH_SESSION: AuthSession = {
 const CRMContext = createContext<CRMContextValue | undefined>(undefined);
 
 function todayISO(): string {
-  return new Date().toISOString().slice(0, 10);
+  return toLocalDateISO(new Date());
 }
 
 function addDaysISO(baseDate: string, days: number): string {
-  const dt = new Date(`${baseDate}T00:00:00Z`);
-  dt.setUTCDate(dt.getUTCDate() + days);
-  return dt.toISOString().slice(0, 10);
+  const [y, m, d] = baseDate.split('-').map(Number);
+  if (!y || !m || !d) return baseDate;
+  const dt = new Date(y, m - 1, d + days);
+  return toLocalDateISO(dt);
 }
 
 function computeInvoiceStatus(
@@ -343,6 +357,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const [documentNumbering, setDocumentNumbering] = useState<
     Record<DocumentNumberType, DocumentNumberingConfig>
   >(() => DEFAULT_DOCUMENT_NUMBERING);
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
   const [hasLegacyLocalData, setHasLegacyLocalData] = useState(false);
 
   // Frontend-only local demo state for Document Management System (zero Supabase/database persistence)
@@ -355,6 +370,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const docsSeededRef = useRef(false);
   const createdObjectUrlsRef = useRef<Set<string>>(new Set());
   const inFlightFollowUpKeysRef = useRef<Set<string>>(new Set());
+  const inFlightConversionIdsRef = useRef<Set<string>>(new Set());
 
   const permissions = useMemo(() => {
     const activeEmployeePerms = session.counsellorId
@@ -391,6 +407,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setGlobalModuleAvailability(buildDefaultGlobalModuleAvailability());
     setEmployeePermissionsByCounsellor({});
     setDocumentNumbering(DEFAULT_DOCUMENT_NUMBERING);
+    setReadNotificationIds([]);
     setHasLegacyLocalData(false);
     for (const url of createdObjectUrlsRef.current) {
       URL.revokeObjectURL(url);
@@ -414,7 +431,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       try {
         const { data: profileRow, error: profileError } = await supabase
           .from('profiles')
-          .select('id, full_name, email, role, is_active, theme_preference')
+          .select('id, full_name, email, role, is_active, theme_preference, read_notification_ids')
           .eq('id', userId)
           .single<DbProfileRow>();
 
@@ -588,6 +605,11 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         setSettings(mergedSettings);
         setThemeState(nextTheme);
         applyThemeDOM(nextTheme);
+        setReadNotificationIds(
+          Array.isArray(profileRow.read_notification_ids)
+            ? profileRow.read_notification_ids.filter((id): id is string => typeof id === 'string')
+            : []
+        );
 
         if (!docsSeededRef.current && (mappedClients.length > 0 || mappedLeads.length > 0)) {
           const seeded = buildDemoDocumentsForCRM(
@@ -684,7 +706,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     if (!session.authenticated || typeof window === 'undefined') return;
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'hidden') return;
-      if (Date.now() - lastSyncRef.current < 15000) return;
+      if (Date.now() - lastSyncRef.current < 3000) return;
       void refreshData();
     };
     window.addEventListener('focus', handleFocusOrVisible);
@@ -742,13 +764,36 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
       );
     }
-    const existingDuplicate = findDuplicateLeadByPhone(input.phone, leads);
-    if (existingDuplicate) {
-      throw new Error(
-        `Duplicate phone number: "${existingDuplicate.fullName}" already uses ${existingDuplicate.phone}.`
-      );
+    const localDuplicate = findCrossEntityContactDuplicates(
+      { email: input.email, phone: input.phone },
+      leads,
+      customers
+    );
+    const localDuplicateMessage = firstDuplicateErrorMessage(localDuplicate);
+    if (localDuplicateMessage) {
+      throw new Error(localDuplicateMessage);
+    }
+
+    const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
+      email: input.email,
+      phone: input.phone,
+    });
+    const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
+    if (remoteDuplicateMessage) {
+      throw new Error(remoteDuplicateMessage);
     }
     const stage: LeadStage = input.stage ?? 'New';
+    const initialStatus: LeadStatus = input.status ?? defaultStatusForStage(stage);
+    if (
+      stage === 'Converted' ||
+      stage === 'Lost' ||
+      initialStatus === 'Converted' ||
+      initialStatus === 'Lost'
+    ) {
+      throw new Error(
+        'Leads cannot be created directly as Converted or Lost. Create the lead first and use Convert to Client or Mark as Lost.'
+      );
+    }
     const assignedCounsellorId = permissions.canAssignLeads
       ? input.assignedCounsellorId || null
       : session.counsellorId || null;
@@ -774,7 +819,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
           input.source === 'Partner Agency' ? input.partnerAgencyName?.trim() || null : null,
         assigned_counsellor_id: assignedCounsellorId,
         stage,
-        status: input.status ?? defaultStatusForStage(stage),
+        status: initialStatus,
         notes: input.notes?.trim() || null,
         negotiation_notes: input.negotiationNotes ?? null,
         created_date: input.createdDate || todayISO(),
@@ -831,19 +876,47 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     if (!permissions.canEdit('leads')) {
       throw new Error('Permission denied: you do not have permission to edit leads.');
     }
-    if (input.phone !== undefined) {
-      if (!isValidPhoneNumber(input.phone)) {
-        throw new Error(
-          'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
-        );
-      }
-      if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
-        const dup = findDuplicateLeadByPhone(input.phone, leads, id);
-        if (dup) {
-          throw new Error(
-            `Duplicate phone number: "${dup.fullName}" already uses ${dup.phone}.`
-          );
+    if (input.phone !== undefined && !isValidPhoneNumber(input.phone)) {
+      throw new Error(
+        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+      );
+    }
+
+    const checkPhone =
+      input.phone !== undefined &&
+      normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone);
+    const checkEmail =
+      input.email !== undefined &&
+      Boolean(normalizeEmail(input.email)) &&
+      normalizeEmail(input.email) !== normalizeEmail(target.email);
+
+    if (checkPhone || checkEmail) {
+      const localDuplicate = findCrossEntityContactDuplicates(
+        {
+          email: checkEmail ? input.email : undefined,
+          phone: checkPhone ? input.phone : undefined,
+        },
+        leads,
+        customers,
+        {
+          excludeLeadId: id,
+          excludeCustomerId: target.convertedCustomerId || undefined,
         }
+      );
+      const localDuplicateMessage = firstDuplicateErrorMessage(localDuplicate);
+      if (localDuplicateMessage) {
+        throw new Error(localDuplicateMessage);
+      }
+
+      const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
+        email: checkEmail ? input.email : undefined,
+        phone: checkPhone ? input.phone : undefined,
+        excludeLeadId: id,
+        excludeCustomerId: target.convertedCustomerId || undefined,
+      });
+      const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
+      if (remoteDuplicateMessage) {
+        throw new Error(remoteDuplicateMessage);
       }
     }
 
@@ -858,6 +931,13 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
           `Invalid stage transition from ${formatLeadStageLabel(target.stage)} to ${formatLeadStageLabel(requestedStage)}.`
         );
       }
+    }
+    const requestedStatus =
+      input.status && input.status !== target.status ? input.status : undefined;
+    if (requestedStatus === 'Converted' || requestedStatus === 'Lost') {
+      throw new Error(
+        'Lead Status cannot be changed directly to Converted or Lost. Use Convert to Client or Mark as Lost so Client records remain synchronized.'
+      );
     }
 
     const nextStage = input.stage ?? target.stage;
@@ -1154,7 +1234,10 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Follow-up activity is already being saved.');
     }
 
-    const duplicateActivity = findDuplicateFollowUpActivity(followUps, input);
+    const duplicateActivity =
+      !input.followUpId && (input.status ?? 'Completed') === 'Completed'
+        ? findDuplicateFollowUpActivity(followUps, input)
+        : undefined;
     if (duplicateActivity) {
       throw new Error(
         'Duplicate follow-up prevented: this exact activity has already been recorded for this lead.'
@@ -1176,6 +1259,8 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         p_next_follow_up_time: input.nextFollowUpTime || null,
         p_lost_reason: input.lostReason || null,
         p_lost_notes: input.lostNotes?.trim() || null,
+        p_status: input.status ?? 'Completed',
+        p_follow_up_id: input.followUpId ?? null,
       });
 
       if (error || !data) {
@@ -1188,11 +1273,15 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         const existingLead = leads.find((l) => l.id === input.leadId);
         if (existingLead && !existingLead.convertedCustomerId) {
           const match = findMatchingCustomerForLead(existingLead);
-          await supabase.rpc('convert_lead_to_client', {
+          const { error: convError } = await supabase.rpc('convert_lead_to_client', {
             p_lead_id: input.leadId,
             p_link_client_id: match?.id ?? null,
             p_force: true,
           });
+          if (convError) {
+            setDbError(convError.message);
+            throw new Error(convError.message);
+          }
         }
       }
 
@@ -1228,14 +1317,17 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   const findMatchingCustomerForLead = (lead: Lead): Customer | null => {
     const byLeadId = customers.find((c) => c.sourceLeadId === lead.id);
     if (byLeadId) return byLeadId;
-    const emailLower = lead.email.trim().toLowerCase();
-    const phoneTrim = lead.phone.trim();
+    const emailLower = normalizeEmail(lead.email);
+    const normPhone = normalizePhoneNumber(lead.phone);
     return (
-      customers.find(
-        (c) =>
-          (emailLower && c.email.trim().toLowerCase() === emailLower) ||
-          (phoneTrim && c.phone.trim() === phoneTrim)
-      ) ?? null
+      customers.find((c) => {
+        if (c.sourceLeadId && c.sourceLeadId !== lead.id) return false;
+        const emailMatches = Boolean(emailLower && normalizeEmail(c.email) === emailLower);
+        const phoneMatches = Boolean(
+          normPhone.length >= 6 && normalizePhoneNumber(c.phone) === normPhone
+        );
+        return emailMatches || phoneMatches;
+      }) ?? null
     );
   };
 
@@ -1243,33 +1335,111 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     leadId: string,
     options?: { linkCustomerId?: string; force?: boolean }
   ): Promise<Customer | null> => {
-    setDbError(null);
-    const { data: clientId, error } = await supabase.rpc('convert_lead_to_client', {
-      p_lead_id: leadId,
-      p_link_client_id: options?.linkCustomerId ?? null,
-      p_force: Boolean(options?.force),
-    });
-
-    if (error || !clientId) {
-      const msg = error?.message ?? 'Unable to convert lead to client.';
-      setDbError(msg);
-      throw new Error(msg);
+    if (inFlightConversionIdsRef.current.has(leadId)) {
+      throw new Error('Lead conversion is already in progress.');
     }
 
-    const { data: clientRow } = await supabase
-      .from('clients')
-      .select('*')
-      .eq('id', clientId)
-      .single<DbClientRow>();
+    const targetLead = leads.find((l) => l.id === leadId);
+    if (targetLead) {
+      const existingConverted =
+        (targetLead.convertedCustomerId
+          ? customers.find((c) => c.id === targetLead.convertedCustomerId)
+          : undefined) ?? customers.find((c) => c.sourceLeadId === leadId);
+      if (existingConverted) {
+        return existingConverted;
+      }
+      if (
+        !targetLead.fullName?.trim() ||
+        !targetLead.phone?.trim() ||
+        !targetLead.interestedDestination?.trim() ||
+        !targetLead.interestedVisaType?.trim()
+      ) {
+        throw new Error(
+          'Lead is missing required fields (Full Name, Phone, Destination, or Visa Category).'
+        );
+      }
+    }
 
-    await refreshData();
-    return clientRow ? mapClient(clientRow, new Map()) : null;
+    inFlightConversionIdsRef.current.add(leadId);
+    setDbError(null);
+    try {
+      const { data: clientId, error } = await supabase.rpc('convert_lead_to_client', {
+        p_lead_id: leadId,
+        p_link_client_id: options?.linkCustomerId ?? null,
+        p_force: Boolean(options?.force),
+      });
+
+      if (error || !clientId) {
+        const msg = error?.message ?? 'Unable to convert lead to client.';
+        setDbError(msg);
+        throw new Error(msg);
+      }
+
+      const { data: clientRow } = await supabase
+        .from('clients')
+        .select('*')
+        .eq('id', clientId)
+        .maybeSingle<DbClientRow>();
+
+      await refreshData();
+      if (clientRow) {
+        return mapClient(clientRow, new Map());
+      }
+
+      // If caller converted a lead without clients.view permission, RLS hides SELECT on clients;
+      // return minimal confirmation object so UI does not stay silent after successful conversion.
+      return {
+        id: String(clientId),
+        customerCode: 'Created',
+        sourceLeadId: leadId,
+        fullName: targetLead?.fullName ?? 'Converted Client',
+        email: targetLead?.email ?? '',
+        phone: targetLead?.phone ?? '',
+        dateOfBirth: '',
+        nationality: '',
+        passportNumber: '',
+        currentCity: targetLead?.currentCity ?? '',
+        interestedDestination: targetLead?.interestedDestination ?? '',
+        visaCategory: targetLead?.interestedVisaType ?? '',
+        assignedCounsellorId: targetLead?.assignedCounsellorId ?? '',
+        status: 'Active',
+        joinedDate: todayISO(),
+        notes: targetLead?.notes ?? '',
+      };
+    } finally {
+      inFlightConversionIdsRef.current.delete(leadId);
+    }
   };
 
   const addCustomer = async (
     input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
   ): Promise<Customer> => {
     setDbError(null);
+    if (!isValidPhoneNumber(input.phone)) {
+      throw new Error(
+        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+      );
+    }
+    const localDuplicate = findCrossEntityContactDuplicates(
+      { email: input.email, phone: input.phone },
+      leads,
+      customers,
+      { excludeLeadId: input.sourceLeadId || undefined }
+    );
+    const localDuplicateMessage = firstDuplicateErrorMessage(localDuplicate);
+    if (localDuplicateMessage) {
+      throw new Error(localDuplicateMessage);
+    }
+
+    const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
+      email: input.email,
+      phone: input.phone,
+      excludeLeadId: input.sourceLeadId || undefined,
+    });
+    const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
+    if (remoteDuplicateMessage) {
+      throw new Error(remoteDuplicateMessage);
+    }
     const code = input.customerCode?.trim() || '';
     const defaultStep =
       settings.immigrationJourney.find((s) => s.enabled)?.title ??
@@ -1330,6 +1500,50 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     setDbError(null);
     const target = customers.find((c) => c.id === id);
     if (!target) return;
+
+    if (input.phone !== undefined && !isValidPhoneNumber(input.phone)) {
+      throw new Error(
+        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+      );
+    }
+
+    const checkPhone =
+      input.phone !== undefined &&
+      normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone);
+    const checkEmail =
+      input.email !== undefined &&
+      Boolean(normalizeEmail(input.email)) &&
+      normalizeEmail(input.email) !== normalizeEmail(target.email);
+
+    if (checkPhone || checkEmail) {
+      const localDuplicate = findCrossEntityContactDuplicates(
+        {
+          email: checkEmail ? input.email : undefined,
+          phone: checkPhone ? input.phone : undefined,
+        },
+        leads,
+        customers,
+        {
+          excludeCustomerId: id,
+          excludeLeadId: target.sourceLeadId || undefined,
+        }
+      );
+      const localDuplicateMessage = firstDuplicateErrorMessage(localDuplicate);
+      if (localDuplicateMessage) {
+        throw new Error(localDuplicateMessage);
+      }
+
+      const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
+        email: checkEmail ? input.email : undefined,
+        phone: checkPhone ? input.phone : undefined,
+        excludeCustomerId: id,
+        excludeLeadId: target.sourceLeadId || undefined,
+      });
+      const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
+      if (remoteDuplicateMessage) {
+        throw new Error(remoteDuplicateMessage);
+      }
+    }
 
     const payload: Record<string, unknown> = {
       ...(input.customerCode !== undefined ? { client_code: input.customerCode } : {}),
@@ -1425,6 +1639,26 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
   const addCounsellor = async (input: CounsellorMutationInput): Promise<Counsellor> => {
     setDbError(null);
+    if (!isValidPhoneNumber(input.phone)) {
+      throw new Error(
+        'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+      );
+    }
+    const existingDup = findDuplicateCounsellor(
+      {
+        phone: input.phone,
+        email: input.email,
+        loginEmail: input.enableLogin ? input.loginEmail || input.email : undefined,
+      },
+      counsellors
+    );
+    if (existingDup) {
+      throw new Error(
+        existingDup.matchedBy === 'phone'
+          ? `This phone number is already registered to employee "${existingDup.counsellor.name}".`
+          : `This email address is already registered to employee "${existingDup.counsellor.name}".`
+      );
+    }
     const res = await fetch('/api/admin/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1445,6 +1679,36 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Partial<CounsellorMutationInput>
   ): Promise<void> => {
     setDbError(null);
+    const target = counsellors.find((c) => c.id === id);
+    if (target) {
+      if (input.phone !== undefined) {
+        if (!isValidPhoneNumber(input.phone)) {
+          throw new Error(
+            'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only).'
+          );
+        }
+        if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
+          const dup = findDuplicateCounsellor({ phone: input.phone }, counsellors, id);
+          if (dup) {
+            throw new Error(
+              `This phone number is already registered to employee "${dup.counsellor.name}".`
+            );
+          }
+        }
+      }
+      if (
+        input.email !== undefined &&
+        normalizeEmail(input.email) &&
+        normalizeEmail(input.email) !== normalizeEmail(target.email)
+      ) {
+        const dup = findDuplicateCounsellor({ email: input.email }, counsellors, id);
+        if (dup) {
+          throw new Error(
+            `This email address is already registered to employee "${dup.counsellor.name}".`
+          );
+        }
+      }
+    }
     const res = await fetch('/api/admin/employees', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -2139,6 +2403,30 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       });
     }
     await refreshData();
+  };
+
+  const persistReadNotifications = async (nextIds: string[]) => {
+    const trimmedIds = nextIds.slice(-250);
+    setReadNotificationIds(trimmedIds);
+    if (!session.authenticated || !session.userId) return;
+    const { error } = await supabase
+      .from('profiles')
+      .update({ read_notification_ids: trimmedIds })
+      .eq('id', session.userId);
+    if (error) {
+      setDbError(error.message);
+    }
+  };
+
+  const markNotificationRead = async (notificationId: string): Promise<void> => {
+    if (!notificationId || readNotificationIds.includes(notificationId)) return;
+    await persistReadNotifications([...readNotificationIds, notificationId]);
+  };
+
+  const markAllNotificationsRead = async (notificationIds: string[]): Promise<void> => {
+    const unique = Array.from(new Set([...readNotificationIds, ...notificationIds.filter(Boolean)]));
+    if (unique.length === readNotificationIds.length) return;
+    await persistReadNotifications(unique);
   };
 
   const setTheme = async (mode: ThemeMode): Promise<void> => {
@@ -2973,6 +3261,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         markLeadAsLost,
         reassignLeadWithReason,
         recordLeadFollowUpActivity,
+        readNotificationIds,
+        markNotificationRead,
+        markAllNotificationsRead,
         deleteLead,
         findMatchingCustomerForLead,
         convertLeadToCustomer,

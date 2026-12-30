@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import { Briefcase } from 'lucide-react';
 import type {
   ImmigrationServiceCategory,
@@ -24,6 +24,7 @@ interface FieldSpec {
   placeholder: string;
   type?: 'text' | 'date' | 'select';
   options?: string[];
+  allowCustom?: boolean;
 }
 
 const SERVICE_FIELD_MAP: Record<string, FieldSpec[]> = {
@@ -63,6 +64,7 @@ const SERVICE_FIELD_MAP: Record<string, FieldSpec[]> = {
       type: 'select',
       placeholder: 'Select language test',
       options: ['IELTS Completed', 'PTE Completed', 'TEF / German', 'Scheduled / Preparing'],
+      allowCustom: true,
     },
     {
       key: 'testScore',
@@ -75,6 +77,7 @@ const SERVICE_FIELD_MAP: Record<string, FieldSpec[]> = {
       type: 'select',
       placeholder: 'Select status',
       options: ['Not Started', 'Documents Submitted', 'Completed / Positive'],
+      allowCustom: true,
     },
   ],
   'Work Permits': [
@@ -108,6 +111,7 @@ const SERVICE_FIELD_MAP: Record<string, FieldSpec[]> = {
       type: 'select',
       placeholder: 'Select recognition status',
       options: ['University H+ Recognized', 'Statement of Comparability Pending', 'Not Checked'],
+      allowCustom: true,
     },
     {
       key: 'testScore',
@@ -191,6 +195,7 @@ const SERVICE_FIELD_MAP: Record<string, FieldSpec[]> = {
       type: 'select',
       placeholder: 'Select test',
       options: ['IELTS', 'PTE', 'TOEFL', 'Duolingo English Test', 'GRE', 'GMAT', 'German (A1–B2)'],
+      allowCustom: true,
     },
     {
       key: 'trainingMode',
@@ -269,7 +274,18 @@ export function ServiceSpecificSection({
   const subcategories = categoryCfg?.subcategories ?? [];
   const fields = (activeKey ? SERVICE_FIELD_MAP[activeKey] : undefined) ?? [];
 
+  const [customSubcategoryActive, setCustomSubcategoryActive] = useState(false);
+  const [customFieldActive, setCustomFieldActive] = useState<Record<string, boolean>>({});
+
   if (subcategories.length === 0 && fields.length === 0) return null;
+
+  const isCustomSubcategory =
+    customSubcategoryActive ||
+    Boolean(serviceSubcategory && !subcategories.includes(serviceSubcategory));
+
+  const subcategorySelectValue = isCustomSubcategory
+    ? '__CUSTOM__'
+    : serviceSubcategory || '';
 
   return (
     <div className="rounded-xl border border-[#D9E2EC] bg-[#F5F7FA]/80 p-4 space-y-3 dark:border-[#1A3E61] dark:bg-[#07121E]/60">
@@ -284,8 +300,21 @@ export function ServiceSpecificSection({
         {subcategories.length > 0 && (
           <FormField label="Program / Subcategory">
             <Select
-              value={serviceSubcategory || '__NONE__'}
-              onValueChange={(v) => onSubcategoryChange(v === '__NONE__' ? '' : v)}
+              value={subcategorySelectValue}
+              onValueChange={(v) => {
+                if (v === '__NONE__') {
+                  setCustomSubcategoryActive(false);
+                  onSubcategoryChange('');
+                } else if (v === '__CUSTOM__') {
+                  setCustomSubcategoryActive(true);
+                  if (serviceSubcategory && subcategories.includes(serviceSubcategory)) {
+                    onSubcategoryChange('');
+                  }
+                } else {
+                  setCustomSubcategoryActive(false);
+                  onSubcategoryChange(v);
+                }
+              }}
             >
               <SelectTrigger aria-label="Program / Subcategory">
                 <SelectValue placeholder="Select specific program" />
@@ -297,37 +326,80 @@ export function ServiceSpecificSection({
                     {sub}
                   </SelectItem>
                 ))}
+                <SelectItem value="__CUSTOM__">Custom</SelectItem>
               </SelectContent>
             </Select>
+            {isCustomSubcategory && (
+              <Input
+                className="mt-2"
+                placeholder="Enter custom program / subcategory"
+                aria-label="Custom Program / Subcategory"
+                value={serviceSubcategory ?? ''}
+                onChange={(e) => onSubcategoryChange(e.target.value)}
+              />
+            )}
           </FormField>
         )}
 
         {fields.map((spec) => {
           const val = details[spec.key] ?? '';
+          const options = spec.options ?? [];
+          const isCustomField =
+            spec.allowCustom &&
+            (Boolean(customFieldActive[spec.key]) ||
+              Boolean(val && !options.includes(val)));
+
+          const selectVal = isCustomField ? '__CUSTOM__' : val;
+
           return (
             <FormField key={spec.key} label={spec.label}>
-              {spec.type === 'select' && spec.options ? (
-                <Select
-                  value={val || '__NONE__'}
-                  onValueChange={(nextVal) =>
-                    onDetailsChange({
-                      ...details,
-                      [spec.key]: nextVal === '__NONE__' ? undefined : nextVal,
-                    })
-                  }
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={spec.placeholder} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__NONE__">Not specified</SelectItem>
-                    {spec.options.map((opt) => (
-                      <SelectItem key={opt} value={opt}>
-                        {opt}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+              {spec.type === 'select' && options.length > 0 ? (
+                <>
+                  <Select
+                    value={selectVal}
+                    onValueChange={(nextVal) => {
+                      if (nextVal === '__NONE__') {
+                        setCustomFieldActive((prev) => ({ ...prev, [spec.key]: false }));
+                        onDetailsChange({ ...details, [spec.key]: undefined });
+                      } else if (nextVal === '__CUSTOM__') {
+                        setCustomFieldActive((prev) => ({ ...prev, [spec.key]: true }));
+                        if (val && options.includes(val)) {
+                          onDetailsChange({ ...details, [spec.key]: '' });
+                        }
+                      } else {
+                        setCustomFieldActive((prev) => ({ ...prev, [spec.key]: false }));
+                        onDetailsChange({ ...details, [spec.key]: nextVal });
+                      }
+                    }}
+                  >
+                    <SelectTrigger aria-label={spec.label}>
+                      <SelectValue placeholder={spec.placeholder} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__NONE__">Not specified</SelectItem>
+                      {options.map((opt) => (
+                        <SelectItem key={opt} value={opt}>
+                          {opt}
+                        </SelectItem>
+                      ))}
+                      {spec.allowCustom && <SelectItem value="__CUSTOM__">Custom</SelectItem>}
+                    </SelectContent>
+                  </Select>
+                  {isCustomField && (
+                    <Input
+                      className="mt-2"
+                      placeholder={`Enter custom ${spec.label.toLowerCase()}`}
+                      aria-label={`Custom ${spec.label}`}
+                      value={val}
+                      onChange={(e) =>
+                        onDetailsChange({
+                          ...details,
+                          [spec.key]: e.target.value,
+                        })
+                      }
+                    />
+                  )}
+                </>
               ) : (
                 <Input
                   type={spec.type === 'date' ? 'date' : 'text'}

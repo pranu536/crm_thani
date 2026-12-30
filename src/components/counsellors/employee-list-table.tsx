@@ -2,10 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowDown,
   ArrowRightLeft,
-  ArrowUp,
-  ArrowUpDown,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -77,17 +74,6 @@ export interface EnrichedEmployee extends Counsellor {
   roleLabel: string;
 }
 
-export type EmployeeSortColumn =
-  | 'name'
-  | 'phone'
-  | 'email'
-  | 'department'
-  | 'leadCount'
-  | 'activeLeadCount'
-  | 'convertedLeadCount'
-  | 'status'
-  | 'joinedDate';
-
 interface EmployeeListTableProps {
   employees: EnrichedEmployee[];
   onView: (employee: Counsellor) => void;
@@ -108,8 +94,6 @@ export function EmployeeListTable({
   onDelete,
 }: EmployeeListTableProps) {
   const { permissions } = useCRM();
-  const [sortCol, setSortCol] = useState<EmployeeSortColumn>('name');
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
@@ -118,82 +102,14 @@ export function EmployeeListTable({
   const canDeleteEmployee =
     permissions.canManageCounsellors || permissions.canDelete('employees');
 
-  const handleSort = (col: EmployeeSortColumn) => {
-    setPage(1);
-    if (sortCol === col) {
-      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortCol(col);
-      setSortDir(
-        col === 'joinedDate' ||
-          col === 'leadCount' ||
-          col === 'activeLeadCount' ||
-          col === 'convertedLeadCount'
-          ? 'desc'
-          : 'asc'
-      );
-    }
-  };
-
   const sortedEmployees = useMemo(() => {
-    const dir = sortDir === 'asc' ? 1 : -1;
-    return [...employees].sort((a, b) => {
-      let cmp = 0;
-      switch (sortCol) {
-        case 'phone':
-          cmp = a.phone.localeCompare(b.phone);
-          break;
-        case 'email':
-          cmp = a.email.localeCompare(b.email);
-          break;
-        case 'department':
-          cmp = `${a.specialization} ${a.roleLabel}`.localeCompare(
-            `${b.specialization} ${b.roleLabel}`
-          );
-          break;
-        case 'leadCount':
-          cmp = a.leadCount - b.leadCount;
-          break;
-        case 'activeLeadCount':
-          cmp = a.activeLeadCount - b.activeLeadCount;
-          break;
-        case 'convertedLeadCount':
-          cmp = a.convertedLeadCount - b.convertedLeadCount;
-          break;
-        case 'status':
-          cmp = a.status.localeCompare(b.status);
-          break;
-        case 'joinedDate': {
-          const aCreated = a.createdAt ?? a.joinedDate;
-          const bCreated = b.createdAt ?? b.joinedDate;
-          cmp = aCreated.localeCompare(bCreated);
-          break;
-        }
-        case 'name':
-        default:
-          cmp = a.name.localeCompare(b.name);
-          break;
-      }
-      if (cmp !== 0) return cmp * dir;
-      return a.name.localeCompare(b.name);
-    });
-  }, [employees, sortCol, sortDir]);
+    return [...employees].sort((a, b) => a.name.localeCompare(b.name));
+  }, [employees]);
 
   const totalPages = Math.max(1, Math.ceil(sortedEmployees.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
   const pagedEmployees = sortedEmployees.slice(startIdx, startIdx + pageSize);
-
-  const renderSortIcon = (col: EmployeeSortColumn) => {
-    if (sortCol !== col) {
-      return <ArrowUpDown className="ml-1 inline h-3 w-3 opacity-45" />;
-    }
-    return sortDir === 'asc' ? (
-      <ArrowUp className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
-    ) : (
-      <ArrowDown className="ml-1 inline h-3 w-3 text-blue-600 dark:text-blue-400" />
-    );
-  };
 
   return (
     <Card className="overflow-hidden">
@@ -201,87 +117,15 @@ export function EmployeeListTable({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('name')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Employee Name {renderSortIcon('name')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('phone')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Phone Number {renderSortIcon('phone')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('email')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Email Address {renderSortIcon('email')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('department')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Department / Role {renderSortIcon('department')}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => handleSort('leadCount')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Assigned Leads {renderSortIcon('leadCount')}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => handleSort('activeLeadCount')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Active Leads {renderSortIcon('activeLeadCount')}
-                </button>
-              </TableHead>
-              <TableHead className="text-right">
-                <button
-                  type="button"
-                  onClick={() => handleSort('convertedLeadCount')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Converted Leads {renderSortIcon('convertedLeadCount')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('status')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Employee Status {renderSortIcon('status')}
-                </button>
-              </TableHead>
-              <TableHead>
-                <button
-                  type="button"
-                  onClick={() => handleSort('joinedDate')}
-                  className="inline-flex items-center whitespace-nowrap font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                >
-                  Created Date {renderSortIcon('joinedDate')}
-                </button>
-              </TableHead>
+              <TableHead className="whitespace-nowrap">Employee Name</TableHead>
+              <TableHead className="whitespace-nowrap">Phone Number</TableHead>
+              <TableHead className="whitespace-nowrap">Email Address</TableHead>
+              <TableHead className="whitespace-nowrap">Department / Role</TableHead>
+              <TableHead className="text-right whitespace-nowrap">Assigned Leads</TableHead>
+              <TableHead className="text-right whitespace-nowrap">Active Leads</TableHead>
+              <TableHead className="text-right whitespace-nowrap">Converted Leads</TableHead>
+              <TableHead className="whitespace-nowrap">Employee Status</TableHead>
+              <TableHead className="whitespace-nowrap">Created Date</TableHead>
               <TableHead className="text-right whitespace-nowrap">Actions</TableHead>
             </TableRow>
           </TableHeader>

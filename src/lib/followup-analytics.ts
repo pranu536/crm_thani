@@ -1,11 +1,11 @@
-import type { Counsellor, FollowUp, Lead, LeadStage } from '@/types';
+import type { Counsellor, Customer, FollowUp, Lead, LeadStage } from '@/types';
 
 export type FollowUpBucket = 'overdue' | 'due_today' | 'completed_today' | 'upcoming' | 'unscheduled';
 
 export interface LeadFollowUpTrackingItem {
   lead: Lead;
   bucket: FollowUpBucket;
-  statusLabel: 'Overdue' | 'Due Today' | 'Completed' | 'Scheduled';
+  statusLabel: 'Overdue' | 'Due Today' | 'Completed' | 'Scheduled' | 'Unscheduled';
   scheduledDate: string;
   scheduledTime: string;
   overdueMinutes: number;
@@ -15,6 +15,15 @@ export interface LeadFollowUpTrackingItem {
   latestCompletedFollowUp?: FollowUp;
   activeFollowUp?: FollowUp;
   employeeName: string;
+}
+
+export interface LeadFollowUpFilterSets {
+  trackingByLeadId: Map<string, LeadFollowUpTrackingItem>;
+  todayIds: Set<string>;
+  upcomingIds: Set<string>;
+  overdueIds: Set<string>;
+  completedIds: Set<string>;
+  staleIds: Set<string>;
 }
 
 export interface SimulatedFollowUpNotification {
@@ -73,6 +82,110 @@ export interface EmployeeDailyReportRow {
  * Normalizes a phone number to comparable digits so duplicate leads with
  * spaces, hyphens, parentheses, or +country prefixes are caught reliably.
  */
+export function isValidPersonName(name?: string): boolean {
+  const trimmed = (name ?? '').trim();
+  if (trimmed.length < 2) return false;
+  return /^[\p{L}]+(?:[\s'’-]+[\p{L}]+)*$/u.test(trimmed);
+}
+
+export function isValidOptionalCity(city?: string): boolean {
+  if (city === undefined || city === '') return true;
+  const trimmed = city.trim();
+  if (trimmed.length === 0) return false;
+  if (trimmed.length < 2) return false;
+  return /^[\p{L}]+(?:[\s.'’,-]+[\p{L}]+)*\.?$/u.test(trimmed);
+}
+
+export function isValidOptionalTextNoWhitespaceOnly(val?: string): boolean {
+  if (val === undefined || val === '') return true;
+  return val.trim().length > 0;
+}
+
+export function normalizeEmail(email?: string): string {
+  return (email ?? '').trim().toLowerCase();
+}
+
+export function isValidOptionalEmail(email?: string): boolean {
+  const trimmed = (email ?? '').trim();
+  if (!trimmed) return true;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed);
+}
+
+export function parseTimeTo24Hour(timeStr?: string): string | null {
+  const trimmed = (timeStr ?? '').trim();
+  if (!trimmed) return null;
+
+  const m24 = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(trimmed);
+  if (m24) {
+    const hh = String(Number(m24[1])).padStart(2, '0');
+    const mm = m24[2];
+    return `${hh}:${mm}`;
+  }
+
+  const m12 = /^(0?[1-9]|1[0-2]):([0-5]\d)\s?(AM|PM)$/i.exec(trimmed);
+  if (m12) {
+    let hh = Number(m12[1]);
+    const mm = m12[2];
+    const period = m12[3].toUpperCase();
+    if (period === 'AM') {
+      if (hh === 12) hh = 0;
+    } else if (hh !== 12) {
+      hh += 12;
+    }
+    return `${String(hh).padStart(2, '0')}:${mm}`;
+  }
+
+  return null;
+}
+
+export function formatTime24To12Hour(timeStr?: string): string {
+  const parsed = parseTimeTo24Hour(timeStr);
+  if (!parsed) return (timeStr ?? '').trim();
+  const [hStr, mStr] = parsed.split(':');
+  const h = Number(hStr);
+  const period = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${mStr} ${period}`;
+}
+
+export function isValidFlexibleTime(timeStr?: string): boolean {
+  return parseTimeTo24Hour(timeStr) !== null;
+}
+
+export function isValidNonZeroTime(timeStr?: string): boolean {
+  const parsed = parseTimeTo24Hour(timeStr);
+  if (!parsed) return false;
+  return parsed !== '00:00';
+}
+
+export function isValidDateString(dateStr?: string): boolean {
+  const trimmed = (dateStr ?? '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(year, month - 1, day);
+  return (
+    dt.getFullYear() === year &&
+    dt.getMonth() === month - 1 &&
+    dt.getDate() === day
+  );
+}
+
+export function isTodayOrFutureDate(dateStr?: string, now: Date = new Date()): boolean {
+  if (!isValidDateString(dateStr)) return false;
+  return (dateStr ?? '').trim() >= toLocalDateISO(now);
+}
+
+export function isTodayOrPastDate(dateStr?: string, now: Date = new Date()): boolean {
+  if (!isValidDateString(dateStr)) return false;
+  return (dateStr ?? '').trim() <= toLocalDateISO(now);
+}
+
 export function normalizePhoneNumber(phone: string): string {
   const digits = phone.replace(/\D/g, '');
   if (digits.length > 10) {
@@ -84,11 +197,130 @@ export function normalizePhoneNumber(phone: string): string {
 export function isValidPhoneNumber(phone: string): boolean {
   const trimmed = phone.trim();
   if (!trimmed) return false;
-  if (!/^[+\d\s().-]+$/.test(trimmed)) return false;
+  if (!/^(?:\+\s*)?[\d\s().-]+$/.test(trimmed)) return false;
   const digits = trimmed.replace(/\D/g, '');
-  if (digits.length < 7 || digits.length > 15) return false;
+  if (digits.length < 7 || digits.length > 20) return false;
   if (/^0+$/.test(digits)) return false;
   return true;
+}
+
+export interface ContactDuplicateMatch {
+  entityType: 'Lead' | 'Client';
+  id: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  secondaryLabel: string;
+  assignedCounsellorId: string;
+}
+
+export interface ContactDuplicateResult {
+  emailMatch: ContactDuplicateMatch | null;
+  phoneMatch: ContactDuplicateMatch | null;
+}
+
+/**
+ * Checks both normalized email and normalized phone independently across both
+ * Leads and Clients. Exempts 1:1 paired Lead <-> Client conversion records so
+ * editing a converted Lead/Client does not falsely collide with its own pair.
+ */
+export function findCrossEntityContactDuplicates(
+  input: { phone?: string; email?: string },
+  leads: Lead[],
+  customers: Customer[],
+  options?: {
+    excludeLeadId?: string;
+    excludeCustomerId?: string;
+  }
+): ContactDuplicateResult {
+  const targetPhone = normalizePhoneNumber(input.phone ?? '');
+  const targetEmail = normalizeEmail(input.email);
+  const checkPhone = targetPhone.length >= 6;
+  const checkEmail = targetEmail.length > 0;
+
+  let excludeLeadId = options?.excludeLeadId;
+  let excludeCustomerId = options?.excludeCustomerId;
+
+  if (excludeLeadId && !excludeCustomerId) {
+    const srcLead = leads.find((l) => l.id === excludeLeadId);
+    if (srcLead?.convertedCustomerId) {
+      excludeCustomerId = srcLead.convertedCustomerId;
+    }
+  }
+  if (excludeCustomerId && !excludeLeadId) {
+    const srcCust = customers.find((c) => c.id === excludeCustomerId);
+    if (srcCust?.sourceLeadId) {
+      excludeLeadId = srcCust.sourceLeadId;
+    }
+  }
+
+  let emailMatch: ContactDuplicateMatch | null = null;
+  let phoneMatch: ContactDuplicateMatch | null = null;
+
+  // Prefer Clients first, then Leads, independently for email and phone
+  if (checkEmail || checkPhone) {
+    for (const c of customers) {
+      if (excludeCustomerId && c.id === excludeCustomerId) continue;
+      if (excludeLeadId && c.sourceLeadId === excludeLeadId) continue;
+
+      if (checkEmail && !emailMatch && normalizeEmail(c.email) === targetEmail) {
+        emailMatch = {
+          entityType: 'Client',
+          id: c.id,
+          fullName: c.fullName,
+          phone: c.phone,
+          email: c.email,
+          secondaryLabel: c.customerCode,
+          assignedCounsellorId: c.assignedCounsellorId,
+        };
+      }
+      if (checkPhone && !phoneMatch && normalizePhoneNumber(c.phone) === targetPhone) {
+        phoneMatch = {
+          entityType: 'Client',
+          id: c.id,
+          fullName: c.fullName,
+          phone: c.phone,
+          email: c.email,
+          secondaryLabel: c.customerCode,
+          assignedCounsellorId: c.assignedCounsellorId,
+        };
+      }
+      if ((!checkEmail || emailMatch) && (!checkPhone || phoneMatch)) break;
+    }
+
+    if ((!checkEmail || !emailMatch) || (!checkPhone || !phoneMatch)) {
+      for (const l of leads) {
+        if (excludeLeadId && l.id === excludeLeadId) continue;
+        if (excludeCustomerId && l.convertedCustomerId === excludeCustomerId) continue;
+
+        if (checkEmail && !emailMatch && normalizeEmail(l.email) === targetEmail) {
+          emailMatch = {
+            entityType: 'Lead',
+            id: l.id,
+            fullName: l.fullName,
+            phone: l.phone,
+            email: l.email,
+            secondaryLabel: l.stage,
+            assignedCounsellorId: l.assignedCounsellorId,
+          };
+        }
+        if (checkPhone && !phoneMatch && normalizePhoneNumber(l.phone) === targetPhone) {
+          phoneMatch = {
+            entityType: 'Lead',
+            id: l.id,
+            fullName: l.fullName,
+            phone: l.phone,
+            email: l.email,
+            secondaryLabel: l.stage,
+            assignedCounsellorId: l.assignedCounsellorId,
+          };
+        }
+        if ((!checkEmail || emailMatch) && (!checkPhone || phoneMatch)) break;
+      }
+    }
+  }
+
+  return { emailMatch, phoneMatch };
 }
 
 export function findDuplicateLeadByPhone(
@@ -103,6 +335,61 @@ export function findDuplicateLeadByPhone(
     const normalized = normalizePhoneNumber(lead.phone);
     return normalized.length >= 6 && normalized === target;
   });
+}
+
+export function findDuplicateCustomer(
+  input: { phone?: string; email?: string },
+  customers: Customer[],
+  excludeCustomerId?: string
+): {
+  customer: Customer;
+  matchedBy: 'phone' | 'email';
+} | null {
+  const targetPhone = normalizePhoneNumber(input.phone ?? '');
+  const targetEmail = normalizeEmail(input.email);
+
+  for (const c of customers) {
+    if (excludeCustomerId && c.id === excludeCustomerId) continue;
+    if (targetPhone.length >= 6 && normalizePhoneNumber(c.phone) === targetPhone) {
+      return { customer: c, matchedBy: 'phone' };
+    }
+    if (targetEmail && normalizeEmail(c.email) === targetEmail) {
+      return { customer: c, matchedBy: 'email' };
+    }
+  }
+  return null;
+}
+
+export function findDuplicateCounsellor(
+  input: { phone?: string; email?: string; loginEmail?: string },
+  counsellors: Counsellor[],
+  excludeCounsellorId?: string
+): {
+  counsellor: Counsellor;
+  matchedBy: 'phone' | 'email' | 'loginEmail';
+} | null {
+  const targetPhone = normalizePhoneNumber(input.phone ?? '');
+  const targetEmail = normalizeEmail(input.email);
+  const targetLoginEmail = normalizeEmail(input.loginEmail);
+
+  for (const emp of counsellors) {
+    if (excludeCounsellorId && emp.id === excludeCounsellorId) continue;
+    if (targetPhone.length >= 6 && normalizePhoneNumber(emp.phone) === targetPhone) {
+      return { counsellor: emp, matchedBy: 'phone' };
+    }
+    const empEmail = normalizeEmail(emp.email);
+    const empLogin = normalizeEmail(emp.account?.loginEmail);
+    if (targetEmail && (empEmail === targetEmail || (empLogin && empLogin === targetEmail))) {
+      return { counsellor: emp, matchedBy: 'email' };
+    }
+    if (
+      targetLoginEmail &&
+      (empEmail === targetLoginEmail || (empLogin && empLogin === targetLoginEmail))
+    ) {
+      return { counsellor: emp, matchedBy: 'loginEmail' };
+    }
+  }
+  return null;
 }
 
 export function toLocalDateISO(now: Date): string {
@@ -188,13 +475,16 @@ export function computeLeadFollowUpItems(
       'No remarks yet';
 
     let bucket: FollowUpBucket = 'unscheduled';
-    let statusLabel: LeadFollowUpTrackingItem['statusLabel'] = 'Scheduled';
+    let statusLabel: LeadFollowUpTrackingItem['statusLabel'] = 'Unscheduled';
     let overdueMinutes = 0;
 
-    if (scheduledMs !== null && scheduledMs < nowMs) {
+    if (activeFollowUp?.status === 'Overdue' || (scheduledMs !== null && scheduledMs < nowMs)) {
       bucket = 'overdue';
       statusLabel = 'Overdue';
-      overdueMinutes = Math.max(1, Math.floor((nowMs - scheduledMs) / 60000));
+      overdueMinutes =
+        scheduledMs !== null && scheduledMs < nowMs
+          ? Math.max(1, Math.floor((nowMs - scheduledMs) / 60000))
+          : 0;
     } else if (scheduledDate === todayISO) {
       bucket = 'due_today';
       statusLabel = 'Due Today';
@@ -204,12 +494,13 @@ export function computeLeadFollowUpItems(
     } else if (scheduledDate > todayISO) {
       bucket = 'upcoming';
       statusLabel = 'Scheduled';
-    } else if (completedFollowUps.length > 0) {
-      bucket = 'upcoming';
-      statusLabel = 'Scheduled';
     }
 
     const overdueDaysExact = overdueMinutes / (60 * 24);
+    const overdueLabel =
+      bucket === 'overdue' && overdueMinutes === 0
+        ? 'Overdue'
+        : formatOverdueDuration(overdueMinutes);
     items.push({
       lead,
       bucket,
@@ -217,7 +508,7 @@ export function computeLeadFollowUpItems(
       scheduledDate,
       scheduledTime,
       overdueMinutes,
-      overdueLabel: formatOverdueDuration(overdueMinutes),
+      overdueLabel,
       overdueDaysExact,
       lastRemark,
       latestCompletedFollowUp: latestCompleted,
@@ -271,6 +562,30 @@ export function buildFollowUpNotifications(
   });
 }
 
+/**
+ * Extracts a YYYY-MM-DD local calendar date string from a date-only string or ISO timestamp.
+ * Date-only strings (e.g. "2026-12-27") are returned verbatim so timezone offsets do not shift them.
+ */
+export function extractLocalDateISO(value?: string): string | null {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return isValidDateString(trimmed) ? trimmed : null;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return toLocalDateISO(parsed);
+}
+
+function diffCalendarDays(fromDateISO: string, toDateISO: string): number {
+  const [y1, m1, d1] = fromDateISO.split('-').map(Number);
+  const [y2, m2, d2] = toDateISO.split('-').map(Number);
+  if (!y1 || !m1 || !d1 || !y2 || !m2 || !d2) return 0;
+  const fromUtc = Date.UTC(y1, m1 - 1, d1);
+  const toUtc = Date.UTC(y2, m2 - 1, d2);
+  return Math.floor((toUtc - fromUtc) / (1000 * 60 * 60 * 24));
+}
+
 export function getLeadsWithoutUpdates(
   leads: Lead[],
   followUps: FollowUp[],
@@ -278,7 +593,7 @@ export function getLeadsWithoutUpdates(
   now: Date,
   minDays = 3
 ): NoUpdateLeadItem[] {
-  const nowMs = now.getTime();
+  const todayISO = toLocalDateISO(now);
   const result: NoUpdateLeadItem[] = [];
 
   for (const lead of leads) {
@@ -290,34 +605,109 @@ export function getLeadsWithoutUpdates(
           (f.leadId === lead.id || (f.subjectType === 'Lead' && f.subjectId === lead.id)) &&
           f.status === 'Completed'
       )
-      .map((f) => f.completedAt ?? f.followUpDate)
-      .filter(Boolean)
-      .sort()
-      .reverse();
+      .map((f) => extractLocalDateISO(f.completedAt ?? f.followUpDate))
+      .filter((d): d is string => Boolean(d));
 
-    const latestTimestampCandidate =
-      lead.lastFollowUpAt ||
-      (completedDates[0] ? `${completedDates[0]}T12:00:00` : undefined) ||
-      (lead.lastContactDate ? `${lead.lastContactDate}T12:00:00` : undefined) ||
-      (lead.updatedAt ? `${lead.updatedAt}T12:00:00` : undefined) ||
-      (lead.createdDate ? `${lead.createdDate}T12:00:00` : undefined);
+    // Prefer qualifying follow-up/contact activity dates, falling back to created/updated dates only when absent
+    const activityDates = [
+      extractLocalDateISO(lead.lastFollowUpAt),
+      ...completedDates,
+      extractLocalDateISO(lead.lastContactDate),
+    ].filter((d): d is string => Boolean(d));
 
-    if (!latestTimestampCandidate) continue;
-    const parsed = new Date(latestTimestampCandidate).getTime();
-    if (Number.isNaN(parsed)) continue;
+    const fallbackDates = [
+      extractLocalDateISO(lead.createdDate),
+      extractLocalDateISO(lead.updatedAt),
+    ].filter((d): d is string => Boolean(d));
 
-    const diffDays = Math.floor((nowMs - parsed) / (1000 * 60 * 60 * 24));
+    const candidates = activityDates.length > 0 ? activityDates : fallbackDates;
+    if (candidates.length === 0) continue;
+
+    candidates.sort();
+    const latestDateISO = candidates[candidates.length - 1];
+    const diffDays = diffCalendarDays(latestDateISO, todayISO);
     if (diffDays >= minDays) {
       result.push({
         lead,
         employeeName: getCounsellorName(lead.assignedCounsellorId),
-        lastUpdatedDate: latestTimestampCandidate.slice(0, 10),
+        lastUpdatedDate: latestDateISO,
         daysSinceLastUpdate: diffDays,
       });
     }
   }
 
   return result.sort((a, b) => b.daysSinceLastUpdate - a.daysSinceLastUpdate);
+}
+
+/**
+ * Classifies leads consistently for Leads page follow-up filter chips and table/Kanban filtering.
+ * Uses identical rules for both filter counts and displayed records so counts never drift.
+ */
+export function computeLeadFollowUpFilterSets(
+  leads: Lead[],
+  followUps: FollowUp[],
+  getCounsellorName: (id: string) => string,
+  now: Date
+): LeadFollowUpFilterSets {
+  const todayISO = toLocalDateISO(now);
+  const items = computeLeadFollowUpItems(leads, followUps, getCounsellorName, now);
+  const trackingByLeadId = new Map<string, LeadFollowUpTrackingItem>(
+    items.map((item) => [item.lead.id, item])
+  );
+
+  const leadIdsWithCompletedActivity = new Set<string>();
+  for (const f of followUps) {
+    if (f.status !== 'Completed') continue;
+    if (f.subjectType !== 'Lead' && !f.leadId) continue;
+    const targetLeadId = f.leadId ?? f.subjectId;
+    if (targetLeadId) leadIdsWithCompletedActivity.add(targetLeadId);
+  }
+
+  const todayIds = new Set<string>();
+  const upcomingIds = new Set<string>();
+  const overdueIds = new Set<string>();
+  const completedIds = new Set<string>();
+
+  for (const lead of leads) {
+    if (leadIdsWithCompletedActivity.has(lead.id)) {
+      completedIds.add(lead.id);
+    }
+
+    if (isTerminalLeadStage(lead.stage)) continue;
+
+    const item = trackingByLeadId.get(lead.id);
+    const scheduledDate = item?.scheduledDate || lead.nextFollowUpAt || '';
+    const isExplicitlyOverdue = item?.bucket === 'overdue';
+
+    if (isExplicitlyOverdue) {
+      overdueIds.add(lead.id);
+    }
+
+    // Today: next follow-up date is today (for active leads)
+    if (scheduledDate && scheduledDate === todayISO) {
+      todayIds.add(lead.id);
+    }
+
+    // Upcoming: next follow-up date is in the future (active, scheduled, not overdue)
+    if (scheduledDate && scheduledDate > todayISO && !isExplicitlyOverdue) {
+      upcomingIds.add(lead.id);
+    }
+  }
+
+  const staleIds = new Set(
+    getLeadsWithoutUpdates(leads, followUps, getCounsellorName, now, 3).map(
+      (s) => s.lead.id
+    )
+  );
+
+  return {
+    trackingByLeadId,
+    todayIds,
+    upcomingIds,
+    overdueIds,
+    completedIds,
+    staleIds,
+  };
 }
 
 export function computeEmployeePerformance(
@@ -559,4 +949,72 @@ export function findDuplicateFollowUpActivity(
     if (f.newStage && f.newStage !== candidate.newStage) return false;
     return true;
   });
+}
+
+export interface PortfolioSummaryCounts {
+  totalLeads: number;
+  assignedLeadsTotal: number;
+  assignedActiveLeads: number;
+  assignedClosedLeads: number;
+  unassignedLeads: number;
+  totalClients: number;
+  activeClients: number;
+  managedClients: number;
+  assignedClientsTotal: number;
+  unassignedClients: number;
+}
+
+/**
+ * Computes consistent CRM-wide Lead and Client portfolio metrics.
+ * "Managed Clients" counts Active clients assigned to an employee (so unassigned
+ * or closed client records never inflate employee portfolio totals).
+ */
+export function computePortfolioSummaryCounts(
+  leads: Lead[],
+  customers: Customer[],
+  counsellors: Counsellor[]
+): PortfolioSummaryCounts {
+  const counsellorIdSet = new Set(counsellors.map((c) => c.id));
+
+  let assignedLeadsTotal = 0;
+  let assignedActiveLeads = 0;
+  for (const lead of leads) {
+    if (lead.assignedCounsellorId && counsellorIdSet.has(lead.assignedCounsellorId)) {
+      assignedLeadsTotal += 1;
+      if (!isTerminalLeadStage(lead.stage)) {
+        assignedActiveLeads += 1;
+      }
+    }
+  }
+
+  let activeClients = 0;
+  let managedClients = 0;
+  let assignedClientsTotal = 0;
+  for (const customer of customers) {
+    if (customer.status === 'Active') {
+      activeClients += 1;
+    }
+    const isAssigned =
+      Boolean(customer.assignedCounsellorId) &&
+      counsellorIdSet.has(customer.assignedCounsellorId);
+    if (isAssigned) {
+      assignedClientsTotal += 1;
+      if (customer.status === 'Active') {
+        managedClients += 1;
+      }
+    }
+  }
+
+  return {
+    totalLeads: leads.length,
+    assignedLeadsTotal,
+    assignedActiveLeads,
+    assignedClosedLeads: assignedLeadsTotal - assignedActiveLeads,
+    unassignedLeads: leads.length - assignedLeadsTotal,
+    totalClients: customers.length,
+    activeClients,
+    managedClients,
+    assignedClientsTotal,
+    unassignedClients: customers.length - assignedClientsTotal,
+  };
 }

@@ -1,8 +1,8 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
-  ArrowUpDown,
   CheckCircle2,
   Clock,
   Eye,
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { Customer } from '@/types';
 import { CUSTOMER_STATUSES } from '@/lib/constants';
+import { computePortfolioSummaryCounts } from '@/lib/followup-analytics';
 import { getInitials } from '@/lib/utils';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
@@ -50,13 +51,12 @@ import { CustomerFormDialog } from '@/components/customers/customer-form-dialog'
 import { CustomerProfileDialog } from '@/components/customers/customer-profile-dialog';
 import { CountrySelect } from '@/components/shared/country-select';
 
-type SortField = 'customerCode' | 'fullName' | 'interestedDestination' | 'status';
-type SortOrder = 'asc' | 'desc';
-
 const PAGE_SIZE = 6;
 
 export function CustomersView() {
-  const { customers, counsellors, /* quotations, */ permissions, deleteCustomer, getCounsellorName } =
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { customers, counsellors, leads, /* quotations, */ permissions, deleteCustomer, getCounsellorName } =
     useCRM();
 
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
@@ -64,8 +64,6 @@ export function CustomersView() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [destinationFilter, setDestinationFilter] = useState<string>('ALL');
   const [counsellorFilter, setCounsellorFilter] = useState<string>('ALL');
-  const [sortField, setSortField] = useState<SortField>('customerCode');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('asc');
   const [page, setPage] = useState(1);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -73,6 +71,10 @@ export function CustomersView() {
   const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null);
   const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const clientIdParam = searchParams.get('clientId');
+  const effectiveViewingCustomer =
+    viewingCustomer ?? (clientIdParam ? customers.find((c) => c.id === clientIdParam) ?? null : null);
 
   const filteredCustomers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -96,21 +98,13 @@ export function CustomersView() {
           c.visaCategory.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => {
-        const valA = a[sortField].toLowerCase();
-        const valB = b[sortField].toLowerCase();
-        if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
-        if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
-        return 0;
-      });
+      .sort((a, b) => a.customerCode.toLowerCase().localeCompare(b.customerCode.toLowerCase()));
   }, [
     customers,
     search,
     statusFilter,
     destinationFilter,
     counsellorFilter,
-    sortField,
-    sortOrder,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / PAGE_SIZE));
@@ -119,15 +113,6 @@ export function CustomersView() {
     (safePage - 1) * PAGE_SIZE,
     safePage * PAGE_SIZE
   );
-
-  const toggleSort = (field: SortField) => {
-    if (sortField === field) {
-      setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
-    } else {
-      setSortField(field);
-      setSortOrder('asc');
-    }
-  };
 
   const clearFilters = () => {
     setSearch('');
@@ -146,6 +131,10 @@ export function CustomersView() {
   const activeCount = customers.filter((c) => c.status === 'Active').length;
   const completedCount = customers.filter((c) => c.status === 'Completed').length;
   const onHoldCount = customers.filter((c) => c.status === 'On Hold').length;
+  const portfolioCounts = useMemo(
+    () => computePortfolioSummaryCounts(leads, customers, counsellors),
+    [leads, customers, counsellors]
+  );
 
   return (
     <div className="space-y-5">
@@ -198,7 +187,7 @@ export function CustomersView() {
         <StatCard
           title="Total Clients"
           value={customers.length}
-          subtitle="Registered client records"
+          subtitle={`${portfolioCounts.assignedClientsTotal} assigned · ${portfolioCounts.unassignedClients} unassigned`}
           icon={Users}
           tone="slate"
         />
@@ -460,45 +449,13 @@ export function CustomersView() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('customerCode')}
-                        className="inline-flex items-center gap-1 hover:text-slate-800 cursor-pointer"
-                      >
-                        Client ID <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
-                    <TableHead>
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('fullName')}
-                        className="inline-flex items-center gap-1 hover:text-slate-800 cursor-pointer"
-                      >
-                        Client <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
+                    <TableHead>Client ID</TableHead>
+                    <TableHead>Client</TableHead>
                     <TableHead>Passport</TableHead>
-                    <TableHead>
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('interestedDestination')}
-                        className="inline-flex items-center gap-1 hover:text-slate-800 cursor-pointer"
-                      >
-                        Destination & Visa <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
+                    <TableHead>Destination &amp; Visa</TableHead>
                     <TableHead>Employee</TableHead>
                     {/* <TableHead>Quotes</TableHead> */}
-                    <TableHead>
-                      <button
-                        type="button"
-                        onClick={() => toggleSort('status')}
-                        className="inline-flex items-center gap-1 hover:text-slate-800 cursor-pointer"
-                      >
-                        Status <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </TableHead>
+                    <TableHead>Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -624,13 +581,17 @@ export function CustomersView() {
         onOpenChange={setFormOpen}
         customer={editingCustomer}
         onSaved={(message) => setNotice(message)}
+        onOpenExistingCustomer={(existing) => setViewingCustomer(existing)}
       />
 
       <CustomerProfileDialog
-        customer={viewingCustomer}
-        open={Boolean(viewingCustomer)}
+        customer={effectiveViewingCustomer}
+        open={Boolean(effectiveViewingCustomer)}
         onOpenChange={(open) => {
-          if (!open) setViewingCustomer(null);
+          if (!open) {
+            setViewingCustomer(null);
+            if (clientIdParam) router.replace('/clients', { scroll: false });
+          }
         }}
         onEdit={(customer) => {
           setEditingCustomer(customer);

@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   BellRing,
   CheckCircle2,
@@ -47,11 +48,7 @@ import { LostReasonDialog } from '@/components/leads/lost-reason-dialog';
 import { LeadFollowUpDialog } from '@/components/leads/lead-followup-dialog';
 import { LeadReassignDialog } from '@/components/leads/lead-reassign-dialog';
 import { LeadFiltersDrawer, type LeadFilterValues } from '@/components/leads/lead-filters-drawer';
-import {
-  computeLeadFollowUpItems,
-  getLeadsWithoutUpdates,
-  type LeadFollowUpTrackingItem,
-} from '@/lib/followup-analytics';
+import { computeLeadFollowUpFilterSets } from '@/lib/followup-analytics';
 import { useIsClient } from '@/lib/hooks';
 
 const INITIAL_FILTERS: LeadFilterValues = {
@@ -81,6 +78,7 @@ const QUICK_CHIPS: Array<{ id: string; label: string }> = [
 export function LeadsView() {
   const {
     leads,
+    customers,
     counsellors,
     followUps,
     permissions,
@@ -91,6 +89,8 @@ export function LeadsView() {
     getCounsellorName,
   } = useCRM();
 
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const isClient = useIsClient();
   const [viewMode, setViewMode] = useState<LeadsViewMode>('list');
   const [search, setSearch] = useState('');
@@ -110,64 +110,20 @@ export function LeadsView() {
     followUp: FollowUp | null;
   } | null>(null);
 
-  const [notice, setNotice] = useState<{ message: string; showCustomerLink?: boolean } | null>(
-    null
-  );
+  const [notice, setNotice] = useState<{
+    message: string;
+    variant?: 'success' | 'error';
+    showCustomerLink?: boolean;
+  } | null>(null);
 
-  const trackingSets = useMemo(() => {
-    const now = isClient ? new Date() : new Date('2026-12-01T10:00:00');
-    const items = computeLeadFollowUpItems(leads, followUps, getCounsellorName, now);
-    const trackingByLeadId = new Map<string, LeadFollowUpTrackingItem>(
-      items.map((item) => [item.lead.id, item])
-    );
-    const completedLeadIds = new Set<string>(
-      followUps
-        .filter((f) => f.status === 'Completed' && (f.leadId || f.subjectId))
-        .map((f) => (f.leadId ?? f.subjectId) as string)
-    );
-    const todayIds = new Set(
-      items.filter((i) => i.bucket === 'due_today').map((i) => i.lead.id)
-    );
-    const upcomingIds = new Set(
-      items.filter((i) => i.bucket === 'upcoming').map((i) => i.lead.id)
-    );
-    const overdueIds = new Set(
-      items.filter((i) => i.bucket === 'overdue').map((i) => i.lead.id)
-    );
-    const completedTodayIds = new Set(
-      items.filter((i) => i.bucket === 'completed_today').map((i) => i.lead.id)
-    );
-    const staleIds = new Set(
-      getLeadsWithoutUpdates(leads, followUps, getCounsellorName, now, 3).map(
-        (s) => s.lead.id
-      )
-    );
-    return {
-      trackingByLeadId,
-      completedLeadIds,
-      todayIds,
-      upcomingIds,
-      overdueIds,
-      completedTodayIds,
-      staleIds,
-    };
-  }, [leads, followUps, getCounsellorName, isClient]);
+  const leadIdParam = searchParams.get('leadId');
+  const effectiveViewingLead =
+    viewingLead ?? (leadIdParam ? leads.find((l) => l.id === leadIdParam) ?? null : null);
 
-  const filteredLeads = useMemo(() => {
+  const baseFilteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return leads
       .filter((lead) => {
-        if (followUpMode === 'TODAY' && !trackingSets.todayIds.has(lead.id)) return false;
-        if (followUpMode === 'UPCOMING' && !trackingSets.upcomingIds.has(lead.id)) return false;
-        if (followUpMode === 'OVERDUE' && !trackingSets.overdueIds.has(lead.id)) return false;
-        if (
-          followUpMode === 'COMPLETED' &&
-          !trackingSets.completedTodayIds.has(lead.id) &&
-          !trackingSets.completedLeadIds.has(lead.id)
-        ) {
-          return false;
-        }
-        if (followUpMode === 'STALE_3_DAYS' && !trackingSets.staleIds.has(lead.id)) return false;
         if (filters.stage !== 'ALL' && lead.stage !== filters.stage) return false;
         if (filters.source !== 'ALL' && lead.source !== filters.source) return false;
         if (filters.counsellorId !== 'ALL' && lead.assignedCounsellorId !== filters.counsellorId) {
@@ -192,7 +148,33 @@ export function LeadsView() {
         );
       })
       .sort((a, b) => b.createdDate.localeCompare(a.createdDate));
-  }, [leads, search, filters, followUpMode, trackingSets]);
+  }, [leads, search, filters]);
+
+  const now = useMemo(
+    () => (isClient ? new Date() : new Date('2026-12-01T10:00:00')),
+    [isClient]
+  );
+
+  const overallTrackingSets = useMemo(
+    () => computeLeadFollowUpFilterSets(leads, followUps, getCounsellorName, now),
+    [leads, followUps, getCounsellorName, now]
+  );
+
+  const trackingSets = useMemo(
+    () => computeLeadFollowUpFilterSets(baseFilteredLeads, followUps, getCounsellorName, now),
+    [baseFilteredLeads, followUps, getCounsellorName, now]
+  );
+
+  const filteredLeads = useMemo(() => {
+    return baseFilteredLeads.filter((lead) => {
+      if (followUpMode === 'TODAY' && !trackingSets.todayIds.has(lead.id)) return false;
+      if (followUpMode === 'UPCOMING' && !trackingSets.upcomingIds.has(lead.id)) return false;
+      if (followUpMode === 'OVERDUE' && !trackingSets.overdueIds.has(lead.id)) return false;
+      if (followUpMode === 'COMPLETED' && !trackingSets.completedIds.has(lead.id)) return false;
+      if (followUpMode === 'STALE_3_DAYS' && !trackingSets.staleIds.has(lead.id)) return false;
+      return true;
+    });
+  }, [baseFilteredLeads, followUpMode, trackingSets]);
 
   const activeFilterChips = useMemo(() => {
     const chips: Array<{ key: string; label: string; onRemove: () => void }> = [];
@@ -256,20 +238,24 @@ export function LeadsView() {
   };
 
   const handleRequestWon = (lead: Lead) => {
-    if (!ALLOWED_STAGE_TRANSITIONS[lead.stage].includes('Converted')) {
+    const existingClient =
+      (lead.convertedCustomerId
+        ? customers.find((c) => c.id === lead.convertedCustomerId)
+        : undefined) ?? customers.find((c) => c.sourceLeadId === lead.id);
+
+    if (lead.convertedCustomerId || existingClient) {
       setNotice({
-        message:
-          lead.stage === 'Converted'
-            ? `"${lead.fullName}" is already converted.`
-            : `"${lead.fullName}" cannot be converted from ${formatLeadStageLabel(lead.stage)}.`,
+        message: `"${lead.fullName}" is already converted to a client${existingClient?.customerCode ? ` (${existingClient.customerCode})` : ''}.`,
+        variant: 'success',
+        showCustomerLink: permissions.canView('clients'),
       });
       return;
     }
 
-    if (lead.convertedCustomerId) {
+    if (lead.stage === 'Lost') {
       setNotice({
-        message: `"${lead.fullName}" is already converted to a client.`,
-        showCustomerLink: true,
+        message: `"${lead.fullName}" cannot be converted from ${formatLeadStageLabel(lead.stage)}.`,
+        variant: 'error',
       });
       return;
     }
@@ -283,27 +269,42 @@ export function LeadsView() {
       if (matchingExisting) {
         const linked = await convertLeadToCustomer(lead.id, {
           linkCustomerId: matchingExisting.id,
+          force: lead.stage === 'Converted',
         });
         if (linked) {
+          setViewingLead(null);
+          if (leadIdParam) router.replace('/leads', { scroll: false });
           setNotice({
-            message: `Confirmed "${lead.fullName}" and linked to existing client ${linked.customerCode}.`,
-            showCustomerLink: true,
+            message:
+              linked.customerCode === 'Created'
+                ? `Confirmed "${lead.fullName}" and linked client record.`
+                : `Confirmed "${lead.fullName}" and linked to existing client ${linked.customerCode}.`,
+            variant: 'success',
+            showCustomerLink: permissions.canView('clients'),
           });
         }
         return;
       }
 
-      const created = await convertLeadToCustomer(lead.id);
+      const created = await convertLeadToCustomer(lead.id, {
+        force: lead.stage === 'Converted',
+      });
       if (created) {
+        setViewingLead(null);
+        if (leadIdParam) router.replace('/leads', { scroll: false });
         setNotice({
-          message: `Lead "${lead.fullName}" confirmed and Client ${created.customerCode} created.`,
-          showCustomerLink: true,
+          message:
+            created.customerCode === 'Created'
+              ? `Lead "${lead.fullName}" converted to a Client.`
+              : `Lead "${lead.fullName}" converted and Client ${created.customerCode} created.`,
+          variant: 'success',
+          showCustomerLink: permissions.canView('clients'),
         });
       }
     } catch (err) {
-      setNotice({
-        message: err instanceof Error ? err.message : 'Failed to confirm lead.',
-      });
+      const msg = err instanceof Error ? err.message : 'Failed to convert lead.';
+      setNotice({ message: msg, variant: 'error' });
+      throw err;
     }
   };
 
@@ -334,14 +335,15 @@ export function LeadsView() {
       handleRequestLost(lead);
       return;
     }
+    if (stage === 'Converted') {
+      handleRequestWon(lead);
+      return;
+    }
     if (!lead.assignedCounsellorId || !lead.nextFollowUpAt || !lead.nextFollowUpTime) {
       setNotice({
         message: `Cannot move "${lead.fullName}" to ${formatLeadStageLabel(stage)}: Assigned Employee, Next Follow-up Date, and Next Follow-up Time are mandatory before changing stages.`,
+        variant: 'error',
       });
-      return;
-    }
-    if (stage === 'Converted') {
-      handleRequestWon(lead);
       return;
     }
     try {
@@ -362,9 +364,14 @@ export function LeadsView() {
       l.stage === 'Documents Pending' ||
       l.stage === 'Payment Pending'
   ).length;
-  const overdueCount = trackingSets.overdueIds.size;
+  const overdueCount = overallTrackingSets.overdueIds.size;
   const wonCount = leads.filter((l) => l.stage === 'Converted').length;
   const lostCount = leads.filter((l) => l.stage === 'Lost').length;
+
+  const filterResetKey = useMemo(
+    () => `${search}|${followUpMode}|${JSON.stringify(filters)}`,
+    [search, followUpMode, filters]
+  );
 
   const hasAnyFilter = search.trim() !== '' || followUpMode !== 'ALL' || activeFilterChips.length > 0;
 
@@ -424,6 +431,7 @@ export function LeadsView() {
 
       <NoticeBanner
         message={notice?.message ?? null}
+        variant={notice?.variant ?? 'success'}
         onDismiss={() => setNotice(null)}
         action={
           notice?.showCustomerLink ? (
@@ -547,9 +555,7 @@ export function LeadsView() {
                   <SelectItem value="UPCOMING">Upcoming</SelectItem>
                   <SelectItem value="OVERDUE">Overdue</SelectItem>
                   <SelectItem value="COMPLETED">Completed</SelectItem>
-                  {permissions.isAdmin && (
-                    <SelectItem value="STALE_3_DAYS">No Update (3+ Days)</SelectItem>
-                  )}
+                  <SelectItem value="STALE_3_DAYS">No Update (3+ Days)</SelectItem>
                 </SelectContent>
               </Select>
 
@@ -609,7 +615,7 @@ export function LeadsView() {
                   : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
               )}
             >
-              All ({leads.length})
+              All ({baseFilteredLeads.length})
             </button>
             <button
               type="button"
@@ -657,22 +663,20 @@ export function LeadsView() {
                   : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800/70 dark:bg-emerald-950/50 dark:text-emerald-300'
               )}
             >
-              Completed ({trackingSets.completedLeadIds.size})
+              Completed ({trackingSets.completedIds.size})
             </button>
-            {permissions.isAdmin && (
-              <button
-                type="button"
-                onClick={() => setFollowUpMode('STALE_3_DAYS')}
-                className={cn(
-                  'rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
-                  followUpMode === 'STALE_3_DAYS'
-                    ? 'border-amber-600 bg-amber-600 text-white'
-                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300'
-                )}
-              >
-                No Update 3+ Days ({trackingSets.staleIds.size})
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setFollowUpMode('STALE_3_DAYS')}
+              className={cn(
+                'rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                followUpMode === 'STALE_3_DAYS'
+                  ? 'border-amber-600 bg-amber-600 text-white'
+                  : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-300'
+              )}
+            >
+              No Update 3+ Days ({trackingSets.staleIds.size})
+            </button>
           </div>
 
           {/* Quick Stage Chips */}
@@ -758,7 +762,8 @@ export function LeadsView() {
         <LeadListTable
           leads={filteredLeads}
           trackingByLeadId={trackingSets.trackingByLeadId}
-          completedLeadIds={trackingSets.completedLeadIds}
+          completedLeadIds={trackingSets.completedIds}
+          filterResetKey={filterResetKey}
           onView={(lead) => setViewingLead(lead)}
           onEdit={(lead) => {
             setEditingLead(lead);
@@ -811,10 +816,13 @@ export function LeadsView() {
       />
 
       <LeadDetailDialog
-        lead={viewingLead}
-        open={Boolean(viewingLead)}
+        lead={effectiveViewingLead}
+        open={Boolean(effectiveViewingLead)}
         onOpenChange={(open) => {
-          if (!open) setViewingLead(null);
+          if (!open) {
+            setViewingLead(null);
+            if (leadIdParam) router.replace('/leads', { scroll: false });
+          }
         }}
         onEdit={(lead) => {
           setEditingLead(lead);
@@ -852,9 +860,7 @@ export function LeadsView() {
         confirmLabel="Convert Lead"
         onConfirm={async () => {
           if (!confirmingLead) return;
-          const target = confirmingLead;
-          setConfirmingLead(null);
-          await executeConfirmLead(target);
+          await executeConfirmLead(confirmingLead);
         }}
       />
 
@@ -882,21 +888,22 @@ export function LeadsView() {
         onOpenChange={(open) => {
           if (!open) setDeletingLead(null);
         }}
-        title="Delete Lead"
-        description={
-          deletingLead
-            ? `Are you sure you want to remove "${deletingLead.fullName}" from leads?`
-            : ''
-        }
+        title="Delete Lead?"
+        description="Are you sure you want to delete this lead? This action cannot be undone."
         confirmLabel="Delete Lead"
+        cancelLabel="Cancel"
         onConfirm={async () => {
           if (!deletingLead) return;
           try {
             await deleteLead(deletingLead.id);
-            setNotice({ message: `Deleted lead "${deletingLead.fullName}".` });
+            setNotice({
+              message: `Deleted lead "${deletingLead.fullName}".`,
+              variant: 'success',
+            });
           } catch (err) {
             setNotice({
               message: err instanceof Error ? err.message : 'Unable to delete lead.',
+              variant: 'error',
             });
           }
         }}

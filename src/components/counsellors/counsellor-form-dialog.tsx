@@ -1,16 +1,23 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { KeyRound, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, ExternalLink, KeyRound, ShieldCheck } from 'lucide-react';
 import type { Counsellor, CounsellorStatus } from '@/types';
 import { COUNSELLOR_STATUSES } from '@/lib/constants';
 import {
   DEFAULT_EMPLOYEE_PERMISSIONS,
   normalizeEmployeePermissions,
 } from '@/lib/permissions';
+import {
+  findDuplicateCounsellor,
+  isValidOptionalEmail,
+  isValidPhoneNumber,
+  normalizeEmail,
+  normalizePhoneNumber,
+} from '@/lib/followup-analytics';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -36,12 +43,23 @@ import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-ed
 const counsellorSchema = z.object({
   name: z.string().trim().min(2, 'Employee name is required'),
   email: z.string().trim().email('Enter a valid email address'),
-  phone: z.string().trim().min(6, 'Phone number is required'),
+  phone: z
+    .string()
+    .trim()
+    .min(1, 'Phone number is required')
+    .refine(
+      isValidPhoneNumber,
+      'Enter a valid phone number (7–15 digits; numbers, +, spaces, hyphens, parentheses only)'
+    ),
   specialization: z.string().trim().min(2, 'Specialization is required'),
   status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
   targetConversions: z.number().int().min(1, 'Target must be at least 1').max(200),
   enableLogin: z.boolean(),
-  loginEmail: z.string().trim().optional(),
+  loginEmail: z
+    .string()
+    .trim()
+    .refine(isValidOptionalEmail, 'Enter a valid login email address')
+    .optional(),
   password: z.string().optional(),
   permissions: z.record(
     z.string(),
@@ -61,6 +79,7 @@ interface CounsellorFormDialogProps {
   onOpenChange: (open: boolean) => void;
   counsellor?: Counsellor | null;
   onSaved: (message: string) => void;
+  onOpenExistingCounsellor?: (counsellor: Counsellor) => void;
 }
 
 export function CounsellorFormDialog({
@@ -68,6 +87,7 @@ export function CounsellorFormDialog({
   onOpenChange,
   counsellor,
   onSaved,
+  onOpenExistingCounsellor,
 }: CounsellorFormDialogProps) {
   const {
     counsellors,
@@ -84,6 +104,8 @@ export function CounsellorFormDialog({
     control,
     handleSubmit,
     reset,
+    setError,
+    clearErrors,
     formState: { errors, isSubmitting },
   } = useForm<CounsellorFormValues>({
     resolver: zodResolver(counsellorSchema),
@@ -103,6 +125,49 @@ export function CounsellorFormDialog({
 
   const enableLogin = useWatch({ control, name: 'enableLogin' });
   const selectedStatus = useWatch({ control, name: 'status' });
+  const watchedEmail = useWatch({ control, name: 'email' });
+  const watchedPhone = useWatch({ control, name: 'phone' });
+  const watchedLoginEmail = useWatch({ control, name: 'loginEmail' });
+
+  const duplicateMatch = useMemo(
+    () =>
+      findDuplicateCounsellor(
+        {
+          phone: watchedPhone,
+          email: watchedEmail,
+          loginEmail: enableLogin ? watchedLoginEmail : undefined,
+        },
+        counsellors,
+        counsellor?.id
+      ),
+    [watchedPhone, watchedEmail, watchedLoginEmail, enableLogin, counsellors, counsellor?.id]
+  );
+
+  const isDuplicateCollision = useMemo(() => {
+    if (!duplicateMatch) return false;
+    if (!counsellor) return true;
+    if (duplicateMatch.matchedBy === 'phone') {
+      return normalizePhoneNumber(watchedPhone ?? '') !== normalizePhoneNumber(counsellor.phone);
+    }
+    if (duplicateMatch.matchedBy === 'email') {
+      return normalizeEmail(watchedEmail) !== normalizeEmail(counsellor.email);
+    }
+    const prevLogin = normalizeEmail(counsellor.account?.loginEmail || counsellor.email);
+    return normalizeEmail(watchedLoginEmail) !== prevLogin;
+  }, [duplicateMatch, counsellor, watchedPhone, watchedEmail, watchedLoginEmail]);
+
+  useEffect(() => {
+    if (errors.phone?.type === 'manual') clearErrors('phone');
+  }, [watchedPhone, clearErrors, errors.phone?.type]);
+
+  useEffect(() => {
+    if (errors.email?.type === 'manual') clearErrors('email');
+  }, [watchedEmail, clearErrors, errors.email?.type]);
+
+  useEffect(() => {
+    if (errors.loginEmail?.type === 'manual') clearErrors('loginEmail');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedPhone, watchedEmail, watchedLoginEmail]);
 
   useEffect(() => {
     if (!open) return;
@@ -139,20 +204,50 @@ export function CounsellorFormDialog({
   }, [open, counsellor, reset, employeePermissionsByCounsellor]);
 
   const onSubmit = async (values: CounsellorFormValues) => {
-    const resolvedLoginEmail = (values.loginEmail?.trim() || values.email.trim()).toLowerCase();
+    const resolvedLoginEmail = normalizeEmail(values.loginEmail || values.email);
     const trimmedPassword = values.password?.trim() ?? '';
 
-    if (values.enableLogin) {
-      const duplicate = counsellors.find(
-        (c) =>
-          c.id !== counsellor?.id &&
-          (c.account?.loginEmail || c.email).trim().toLowerCase() === resolvedLoginEmail
-      );
-      if (duplicate) {
-        setAccountError(`Login email "${resolvedLoginEmail}" is already linked to ${duplicate.name}.`);
+    const dup = findDuplicateCounsellor(
+      {
+        phone: values.phone,
+        email: values.email,
+        loginEmail: values.enableLogin ? resolvedLoginEmail : undefined,
+      },
+      counsellors,
+      counsellor?.id
+    );
+    if (dup) {
+      const changed =
+        !counsellor ||
+        (dup.matchedBy === 'phone'
+          ? normalizePhoneNumber(values.phone) !== normalizePhoneNumber(counsellor.phone)
+          : dup.matchedBy === 'email'
+            ? normalizeEmail(values.email) !== normalizeEmail(counsellor.email)
+            : resolvedLoginEmail !==
+              normalizeEmail(counsellor.account?.loginEmail || counsellor.email));
+
+      if (changed) {
+        if (dup.matchedBy === 'phone') {
+          setError('phone', {
+            type: 'manual',
+            message: `This phone number is already registered to "${dup.counsellor.name}".`,
+          });
+        } else if (dup.matchedBy === 'email') {
+          setError('email', {
+            type: 'manual',
+            message: `This email address is already registered to "${dup.counsellor.name}".`,
+          });
+        } else {
+          setError('loginEmail', {
+            type: 'manual',
+            message: `Login email "${resolvedLoginEmail}" is already linked to "${dup.counsellor.name}".`,
+          });
+        }
         return;
       }
+    }
 
+    if (values.enableLogin) {
       if (!counsellor?.account && trimmedPassword.length < 6) {
         setAccountError('Set an initial password of at least 6 characters for the login account.');
         return;
@@ -166,10 +261,10 @@ export function CounsellorFormDialog({
     setAccountError(null);
 
     const payload = {
-      name: values.name,
-      email: values.email,
-      phone: values.phone,
-      specialization: values.specialization,
+      name: values.name.trim(),
+      email: values.email.trim(),
+      phone: values.phone.trim(),
+      specialization: values.specialization.trim(),
       status: values.status,
       targetConversions: values.targetConversions,
       enableLogin: values.enableLogin,
@@ -227,10 +322,76 @@ export function CounsellorFormDialog({
                 placeholder="employee@company.com"
                 {...register('email')}
               />
+              {duplicateMatch && duplicateMatch.matchedBy === 'email' && (
+                <div className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="font-semibold">This email address is already registered.</p>
+                      <p>
+                        Existing employee: <strong>{duplicateMatch.counsellor.name}</strong> ·{' '}
+                        {duplicateMatch.counsellor.email} ({duplicateMatch.counsellor.specialization})
+                      </p>
+                      {onOpenExistingCounsellor && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-1 h-7 border-amber-300 bg-white text-xs dark:border-amber-700 dark:bg-slate-900"
+                          onClick={() => {
+                            onOpenChange(false);
+                            onOpenExistingCounsellor(duplicateMatch.counsellor);
+                          }}
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          View Existing Employee
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </FormField>
 
             <FormField label="Phone" htmlFor="cns-phone" required error={errors.phone?.message}>
-              <Input id="cns-phone" placeholder="Phone number" {...register('phone')} />
+              <Input
+                    id="cns-phone"
+                    placeholder="Phone number"
+                    {...register('phone', {
+                      onChange: () => {
+                        if (accountError) setAccountError(null);
+                      },
+                    })}
+                  />
+              {duplicateMatch && duplicateMatch.matchedBy === 'phone' && (
+                <div className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50/90 p-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="font-semibold">This phone number is already registered.</p>
+                      <p>
+                        Existing employee: <strong>{duplicateMatch.counsellor.name}</strong> ·{' '}
+                        {duplicateMatch.counsellor.phone} ({duplicateMatch.counsellor.specialization})
+                      </p>
+                      {onOpenExistingCounsellor && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="mt-1 h-7 border-amber-300 bg-white text-xs dark:border-amber-700 dark:bg-slate-900"
+                          onClick={() => {
+                            onOpenChange(false);
+                            onOpenExistingCounsellor(duplicateMatch.counsellor);
+                          }}
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          View Existing Employee
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </FormField>
 
             <FormField label="Status" required error={errors.status?.message}>
@@ -306,12 +467,16 @@ export function CounsellorFormDialog({
 
             {enableLogin ? (
               <div className="grid gap-3 sm:grid-cols-2">
-                <FormField label="Login Email" htmlFor="cns-login-email">
+                <FormField label="Login Email" htmlFor="cns-login-email" error={errors.loginEmail?.message}>
                   <Input
                     id="cns-login-email"
                     type="email"
                     placeholder="Defaults to employee email"
-                    {...register('loginEmail')}
+                    {...register('loginEmail', {
+                      onChange: () => {
+                        if (accountError) setAccountError(null);
+                      },
+                    })}
                   />
                 </FormField>
                 <FormField
@@ -326,7 +491,11 @@ export function CounsellorFormDialog({
                     placeholder={
                       counsellor?.account ? 'Leave blank to keep existing' : 'Min 6 characters'
                     }
-                    {...register('password')}
+                    {...register('password', {
+                      onChange: () => {
+                        if (accountError) setAccountError(null);
+                      },
+                    })}
                   />
                 </FormField>
               </div>
@@ -376,7 +545,7 @@ export function CounsellorFormDialog({
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={isSubmitting}>
+            <Button type="submit" disabled={isSubmitting || isDuplicateCollision}>
               {isEditing ? 'Save Changes' : 'Add Employee'}
             </Button>
           </DialogFooter>

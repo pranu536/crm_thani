@@ -42,7 +42,9 @@ export function CounsellorProfileDialog({
   const assignedCustomers = customers.filter(
     (c) => c.assignedCounsellorId === counsellor.id
   );
-  const convertedLeads = assignedLeads.filter((l) => l.status === 'Converted').length;
+  const convertedLeads = assignedLeads.filter(
+    (l) => l.stage === 'Converted' || l.status === 'Converted'
+  ).length;
   const totalManaged = assignedLeads.length + assignedCustomers.length;
   const conversionRate =
     totalManaged > 0

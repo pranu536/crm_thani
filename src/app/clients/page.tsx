@@ -1,6 +1,10 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { CustomersView } from '@/components/customers/customers-view';
 
 export default function ClientsPage() {
-  return <CustomersView />;
+  return (
+    <Suspense fallback={null}>
+      <CustomersView />
+    </Suspense>
+  );
 }

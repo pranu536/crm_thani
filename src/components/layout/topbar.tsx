@@ -68,10 +68,21 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     setTheme,
     currentCounsellor,
     logout,
+    readNotificationIds,
+    markNotificationRead,
+    markAllNotificationsRead,
   } = useCRM();
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchState, setSearchState] = useState<{ pathname: string; value: string }>({
+    pathname,
+    value: '',
+  });
   const [searchFocused, setSearchFocused] = useState(false);
   const isClient = useIsClient();
+
+  const searchQuery = searchState.pathname === pathname ? searchState.value : '';
+  const setSearchQuery = (nextVal: string) => {
+    setSearchState({ pathname, value: nextVal });
+  };
 
   const todayLabel = useMemo(() => {
     if (!isClient) return '';
@@ -97,15 +108,36 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
         followUps.find((f) => f.leadId === i.lead.id)?.assignedCounsellorName ||
         'Assigned Employee',
     }));
-    return buildFollowUpNotifications(enriched);
+    return buildFollowUpNotifications(enriched).map((alert) => ({
+      ...alert,
+      notifKey: `${alert.id}:${alert.scheduledDate}:${alert.scheduledTime}`,
+    }));
   }, [leads, followUps, isClient]);
 
   const overdueClientFollowUps = useMemo(
-    () => followUps.filter((f) => f.subjectType === 'Customer' && f.status === 'Overdue'),
+    () =>
+      followUps
+        .filter((f) => f.subjectType === 'Customer' && f.status === 'Overdue')
+        .map((fu) => ({
+          ...fu,
+          notifKey: `client-fu:${fu.id}:${fu.followUpDate}:${fu.followUpTime ?? ''}`,
+        })),
     [followUps]
   );
 
-  const notificationCount = followUpAlerts.length + overdueClientFollowUps.length;
+  const readSet = useMemo(() => new Set(readNotificationIds), [readNotificationIds]);
+  const allNotificationKeys = useMemo(
+    () => [
+      ...followUpAlerts.map((a) => a.notifKey),
+      ...overdueClientFollowUps.map((f) => f.notifKey),
+    ],
+    [followUpAlerts, overdueClientFollowUps]
+  );
+  const unreadNotificationCount = useMemo(
+    () => allNotificationKeys.filter((key) => !readSet.has(key)).length,
+    [allNotificationKeys, readSet]
+  );
+  const totalNotifications = allNotificationKeys.length;
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -116,15 +148,17 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           .filter(
             (l) =>
               l.fullName.toLowerCase().includes(q) ||
+              l.phone.toLowerCase().includes(q) ||
+              (l.email ?? '').toLowerCase().includes(q) ||
               l.interestedDestination.toLowerCase().includes(q)
           )
           .slice(0, 3)
           .map((l) => ({
             id: l.id,
             label: l.fullName,
-            meta: `Lead · ${l.interestedDestination}`,
+            meta: `Lead · ${l.interestedDestination} · ${l.phone}`,
             status: l.stage,
-            href: '/leads',
+            href: `/leads?leadId=${encodeURIComponent(l.id)}`,
           }))
       : [];
 
@@ -133,7 +167,8 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           .filter(
             (c) =>
               c.fullName.toLowerCase().includes(q) ||
-              c.customerCode.toLowerCase().includes(q)
+              c.customerCode.toLowerCase().includes(q) ||
+              c.phone.toLowerCase().includes(q)
           )
           .slice(0, 2)
           .map((c) => ({
@@ -141,7 +176,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             label: c.fullName,
             meta: `Client · ${c.customerCode}`,
             status: c.status,
-            href: '/clients',
+            href: `/clients?clientId=${encodeURIComponent(c.id)}`,
           }))
       : [];
 
@@ -211,40 +246,42 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
       </div>
 
       {/* Center/Right: Global Search */}
-      <div className="relative hidden md:block w-full max-w-sm">
+      <div className="relative hidden md:block w-full max-w-sm min-w-0">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
         <Input
           type="search"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           onFocus={() => setSearchFocused(true)}
-          onBlur={() => setTimeout(() => setSearchFocused(false), 150)}
+          onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
           placeholder="Search leads, clients, invoices..."
           aria-label="Global search"
           className="pl-9 rounded-xl bg-slate-50/90 border-slate-200/80 hover:bg-slate-100/70 focus:bg-white dark:bg-slate-800/80 dark:border-slate-700 dark:hover:bg-slate-800 dark:focus:bg-slate-900"
         />
         {searchFocused && searchQuery.trim().length > 0 && (
-          <div className="absolute left-0 right-0 top-11 z-50 rounded-xl border border-slate-200/90 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
+          <div className="absolute left-0 right-0 top-11 z-50 max-w-full overflow-hidden rounded-xl border border-slate-200/90 bg-white p-2 shadow-xl dark:border-slate-700 dark:bg-slate-900">
             <p className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               Quick Search
             </p>
             {searchResults.length === 0 ? (
-              <p className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
+              <p className="px-3 py-4 text-center text-xs text-slate-500 dark:text-slate-400 break-words overflow-hidden">
                 No matching records for &ldquo;{searchQuery}&rdquo;
               </p>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-1 overflow-hidden">
                 {searchResults.map((result) => (
                   <button
                     key={result.id}
                     type="button"
-                    onMouseDown={() => {
+                    onMouseDown={(e) => {
+                      e.preventDefault();
                       router.push(result.href);
                       setSearchQuery('');
+                      setSearchFocused(false);
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1 overflow-hidden">
                       <p className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
                         {result.label}
                       </p>
@@ -252,7 +289,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
                         {result.meta}
                       </p>
                     </div>
-                    <StatusBadge status={result.status} />
+                    <StatusBadge className="shrink-0" status={result.status} />
                   </button>
                 ))}
               </div>
@@ -405,53 +442,126 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
               className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/90 bg-white text-slate-600 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer"
             >
               <Bell className="h-4 w-4" />
-              {notificationCount > 0 && (
+              {unreadNotificationCount > 0 && (
                 <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-semibold text-white">
-                  {notificationCount}
+                  {unreadNotificationCount}
                 </span>
               )}
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-80">
-            <DropdownMenuLabel className="flex items-center justify-between">
-              <span>Notifications</span>
-              {notificationCount > 0 && (
-                <span className="text-[11px] font-normal text-slate-400">
-                  {notificationCount} active
-                </span>
+          <DropdownMenuContent align="end" className="w-80 max-h-96 overflow-y-auto">
+            <DropdownMenuLabel className="flex items-center justify-between gap-2">
+              <span>
+                Notifications
+                {unreadNotificationCount > 0 && (
+                  <span className="ml-1.5 text-[11px] font-normal text-rose-600 dark:text-rose-400">
+                    ({unreadNotificationCount} unread)
+                  </span>
+                )}
+              </span>
+              {unreadNotificationCount > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void markAllNotificationsRead(allNotificationKeys);
+                  }}
+                  className="text-[11px] font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                >
+                  Mark all read
+                </button>
               )}
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {notificationCount === 0 ? (
+            {totalNotifications === 0 ? (
               <div className="px-3 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
                 No missed follow-ups right now.
               </div>
             ) : (
               <>
-                {followUpAlerts.slice(0, 6).map((alert) => (
-                  <DropdownMenuItem key={alert.id} asChild>
-                    <Link href="/leads" className="flex flex-col items-start gap-0.5">
-                      <span className="text-xs font-medium text-rose-700 dark:text-rose-400">
-                        {alert.title}
-                      </span>
+                {followUpAlerts.slice(0, 6).map((alert) => {
+                  const isRead = readSet.has(alert.notifKey);
+                  return (
+                    <DropdownMenuItem
+                      key={alert.notifKey}
+                      onSelect={() => {
+                        void markNotificationRead(alert.notifKey);
+                        router.push(`/leads?leadId=${encodeURIComponent(alert.leadId)}`);
+                      }}
+                      className="flex flex-col items-start gap-0.5"
+                    >
+                      <div className="flex w-full items-start justify-between gap-2">
+                        <span
+                          className={
+                            isRead
+                              ? 'text-xs font-medium text-slate-500 dark:text-slate-400'
+                              : 'text-xs font-semibold text-rose-700 dark:text-rose-400'
+                          }
+                        >
+                          {alert.title}
+                        </span>
+                        {!isRead && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void markNotificationRead(alert.notifKey);
+                            }}
+                            className="shrink-0 text-[10px] font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
                         {alert.message}
                       </span>
-                    </Link>
-                  </DropdownMenuItem>
-                ))}
-                {overdueClientFollowUps.slice(0, 3).map((fu) => (
-                  <DropdownMenuItem key={fu.id} asChild>
-                    <Link href="/clients" className="flex flex-col items-start gap-0.5">
-                      <span className="text-xs font-medium text-rose-700 dark:text-rose-400">
-                        Overdue Client Follow-up: {fu.subjectName}
-                      </span>
+                    </DropdownMenuItem>
+                  );
+                })}
+                {overdueClientFollowUps.slice(0, 3).map((fu) => {
+                  const isRead = readSet.has(fu.notifKey);
+                  return (
+                    <DropdownMenuItem
+                      key={fu.notifKey}
+                      onSelect={() => {
+                        void markNotificationRead(fu.notifKey);
+                        router.push(`/clients?clientId=${encodeURIComponent(fu.subjectId)}`);
+                      }}
+                      className="flex flex-col items-start gap-0.5"
+                    >
+                      <div className="flex w-full items-start justify-between gap-2">
+                        <span
+                          className={
+                            isRead
+                              ? 'text-xs font-medium text-slate-500 dark:text-slate-400'
+                              : 'text-xs font-semibold text-rose-700 dark:text-rose-400'
+                          }
+                        >
+                          Overdue Client Follow-up: {fu.subjectName}
+                        </span>
+                        {!isRead && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              void markNotificationRead(fu.notifKey);
+                            }}
+                            className="shrink-0 text-[10px] font-medium text-blue-600 hover:underline dark:text-blue-400 cursor-pointer"
+                          >
+                            Mark read
+                          </button>
+                        )}
+                      </div>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
                         {fu.notes}
                       </span>
-                    </Link>
-                  </DropdownMenuItem>
-                ))}
+                    </DropdownMenuItem>
+                  );
+                })}
               </>
             )}
           </DropdownMenuContent>
