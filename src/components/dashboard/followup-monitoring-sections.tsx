@@ -24,6 +24,7 @@ import { LEAD_STAGES } from '@/lib/constants';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
 import { formatDate, cn } from '@/lib/utils';
+import { formatPhoneForDisplay, matchesPhoneSearch } from '@/lib/phone';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -146,7 +147,7 @@ export function FollowUpMonitoringSections() {
       if (!q) return true;
       return (
         item.lead.fullName.toLowerCase().includes(q) ||
-        item.lead.phone.toLowerCase().includes(q) ||
+        matchesPhoneSearch(item.lead.phone, q) ||
         item.employeeName.toLowerCase().includes(q)
       );
     });
@@ -355,7 +356,7 @@ export function FollowUpMonitoringSections() {
                             <TableCell className="whitespace-nowrap">
                               <span className="inline-flex items-center gap-1 text-xs">
                                 <Phone className="h-3 w-3 text-slate-400" />
-                                {item.lead.phone}
+                                {formatPhoneForDisplay(item.lead.phone)}
                               </span>
                             </TableCell>
                             <TableCell>
@@ -455,7 +456,9 @@ export function FollowUpMonitoringSections() {
                           <TableCell className="font-semibold text-rose-900 dark:text-rose-100">
                             {item.lead.fullName}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap">{item.lead.phone}</TableCell>
+                          <TableCell className="whitespace-nowrap">
+                            {formatPhoneForDisplay(item.lead.phone)}
+                          </TableCell>
                           <TableCell className="whitespace-nowrap text-xs text-rose-700 dark:text-rose-300">
                             {formatDate(item.scheduledDate)}{' '}
                             {item.scheduledTime ? `at ${item.scheduledTime}` : ''}
@@ -593,7 +596,9 @@ export function FollowUpMonitoringSections() {
                           <TableCell className="font-semibold text-slate-900 dark:text-slate-100">
                             {item.lead.fullName}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap text-xs">{item.lead.phone}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {formatPhoneForDisplay(item.lead.phone)}
+                          </TableCell>
                           <TableCell className="whitespace-nowrap text-xs font-medium">
                             {item.employeeName}
                           </TableCell>
@@ -706,7 +711,9 @@ export function FollowUpMonitoringSections() {
                               <p className="font-medium text-xs text-slate-900 dark:text-slate-100">
                                 {item.lead.fullName}
                               </p>
-                              <p className="text-[11px] text-slate-500">{item.lead.phone}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {formatPhoneForDisplay(item.lead.phone)}
+                              </p>
                             </TableCell>
                             <TableCell className="text-xs whitespace-nowrap">
                               {item.employeeName}
@@ -792,7 +799,9 @@ export function FollowUpMonitoringSections() {
                               <p className="font-medium text-xs text-slate-900 dark:text-slate-100">
                                 {item.lead.fullName}
                               </p>
-                              <p className="text-[11px] text-slate-500">{item.lead.phone}</p>
+                              <p className="text-[11px] text-slate-500">
+                                {formatPhoneForDisplay(item.lead.phone)}
+                              </p>
                             </TableCell>
                             <TableCell className="text-xs whitespace-nowrap">
                               {item.employeeName}

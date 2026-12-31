@@ -17,6 +17,7 @@ import {
 } from '@/lib/followup-analytics';
 import { canAccessLead } from '@/lib/rbac';
 import { cn } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
@@ -278,7 +279,7 @@ export function LeadListTable({
                     <TableCell className="min-w-[140px]">
                       <div className="space-y-0.5">
                         <p className="whitespace-nowrap text-xs font-medium text-slate-800 dark:text-slate-100">
-                          {lead.phone}
+                          {formatPhoneForDisplay(lead.phone)}
                         </p>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
                           {lead.source || '—'}

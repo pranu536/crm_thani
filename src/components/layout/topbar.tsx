@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -24,6 +24,8 @@ import {
   Users,
 } from 'lucide-react';
 import { APP_BRAND, NAV_ITEMS } from '@/lib/constants';
+import { getModuleResetKey } from '@/lib/permissions';
+import { formatPhoneForDisplay, matchesPhoneSearch } from '@/lib/phone';
 import {
   buildFollowUpNotifications,
   computeLeadFollowUpItems,
@@ -72,16 +74,29 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
     markNotificationRead,
     markAllNotificationsRead,
   } = useCRM();
-  const [searchState, setSearchState] = useState<{ pathname: string; value: string }>({
-    pathname,
+  const moduleResetKey = getModuleResetKey(pathname);
+  const prevModuleKeyRef = useRef(moduleResetKey);
+  const [searchState, setSearchState] = useState<{ moduleKey: string; value: string }>({
+    moduleKey: moduleResetKey,
     value: '',
   });
   const [searchFocused, setSearchFocused] = useState(false);
   const isClient = useIsClient();
 
-  const searchQuery = searchState.pathname === pathname ? searchState.value : '';
+  useEffect(() => {
+    if (prevModuleKeyRef.current !== moduleResetKey) {
+      prevModuleKeyRef.current = moduleResetKey;
+      const t = window.setTimeout(() => {
+        setSearchState({ moduleKey: moduleResetKey, value: '' });
+        setSearchFocused(false);
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+  }, [moduleResetKey]);
+
+  const searchQuery = searchState.moduleKey === moduleResetKey ? searchState.value : '';
   const setSearchQuery = (nextVal: string) => {
-    setSearchState({ pathname, value: nextVal });
+    setSearchState({ moduleKey: moduleResetKey, value: nextVal });
   };
 
   const todayLabel = useMemo(() => {
@@ -148,7 +163,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           .filter(
             (l) =>
               l.fullName.toLowerCase().includes(q) ||
-              l.phone.toLowerCase().includes(q) ||
+              matchesPhoneSearch(l.phone, q) ||
               (l.email ?? '').toLowerCase().includes(q) ||
               l.interestedDestination.toLowerCase().includes(q)
           )
@@ -156,7 +171,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
           .map((l) => ({
             id: l.id,
             label: l.fullName,
-            meta: `Lead · ${l.interestedDestination} · ${l.phone}`,
+            meta: `Lead · ${l.interestedDestination} · ${formatPhoneForDisplay(l.phone)}`,
             status: l.stage,
             href: `/leads?leadId=${encodeURIComponent(l.id)}`,
           }))
@@ -168,7 +183,7 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
             (c) =>
               c.fullName.toLowerCase().includes(q) ||
               c.customerCode.toLowerCase().includes(q) ||
-              c.phone.toLowerCase().includes(q)
+              matchesPhoneSearch(c.phone, q)
           )
           .slice(0, 2)
           .map((c) => ({

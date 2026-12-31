@@ -31,6 +31,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { cn, formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { useIsClient } from '@/lib/hooks';
 
 interface LeadKanbanCardProps {
@@ -211,7 +212,7 @@ export function LeadKanbanCard({
       <div className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-400">
         <p className="flex items-center gap-1.5 truncate">
           <Phone className="h-3 w-3 text-slate-400 shrink-0" />
-          <span className="truncate">{lead.phone}</span>
+          <span className="truncate">{formatPhoneForDisplay(lead.phone)}</span>
         </p>
         {lead.email && (
           <p className="flex items-center gap-1.5 truncate">

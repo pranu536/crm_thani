@@ -17,13 +17,17 @@ import {
   CUSTOMER_STATUSES,
   EXPERIENCE_LEVELS,
   IMMIGRATION_SERVICES,
-  QUALIFICATION_LEVELS,
   VISA_TYPES,
 } from '@/lib/constants';
 import {
-  CLIENT_PHONE_VALIDATION_MESSAGE,
+  DEFAULT_PHONE_COUNTRY,
+  detectPhoneCountry,
+  toE164PhoneNumber,
+  validateInternationalPhone,
+  type CountryCode,
+} from '@/lib/phone';
+import {
   findCrossEntityContactDuplicates,
-  isValidClientPhoneNumber,
   isValidDateOfBirth,
   isValidOptionalAge,
   isValidOptionalCity,
@@ -68,10 +72,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { InternationalPhoneInput } from '@/components/shared/international-phone-input';
+import {
+  HighestQualificationField,
+  shouldStartInCustomQualificationMode,
+  validateAndNormalizeQualification,
+} from '@/components/shared/highest-qualification-field';
 import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 
-function buildCustomerSchema(existingCustomer?: Customer | null) {
+function buildCustomerSchema(
+  existingCustomer?: Customer | null,
+  selectedPhoneCountry: CountryCode = DEFAULT_PHONE_COUNTRY
+) {
   return z
     .object({
       customerCode: z.string().trim().optional(),
@@ -81,11 +94,15 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
         .trim()
         .refine(isValidOptionalEmail, 'Enter a valid email address')
         .optional(),
-      phone: z
-        .string()
-        .trim()
-        .min(1, 'Phone number is required')
-        .refine(isValidClientPhoneNumber, CLIENT_PHONE_VALIDATION_MESSAGE),
+      phone: z.string().superRefine((val, ctx) => {
+        const phoneErr = validateInternationalPhone(val, selectedPhoneCountry);
+        if (phoneErr) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: phoneErr,
+          });
+        }
+      }),
       dateOfBirth: z.string().optional(),
       age: z.string().optional(),
       experienceLevel: z.string().optional(),
@@ -167,6 +184,14 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
           code: z.ZodIssueCode.custom,
           message: 'Age must be a whole number between 16 and 100.',
           path: ['age'],
+        });
+      }
+
+      if (!isValidOptionalTextNoWhitespaceOnly(data.highestQualification)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Highest qualification cannot contain only spaces.',
+          path: ['highestQualification'],
         });
       }
 
@@ -263,7 +288,22 @@ export function CustomerFormDialog({
     return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
   }, [isClient, customers]);
 
-  const customerSchema = useMemo(() => buildCustomerSchema(customer), [customer]);
+  const formInstanceKey = `${open ? 'open' : 'closed'}:${customer?.id ?? 'new'}`;
+  const [phoneCountryState, setPhoneCountryState] = useState<{
+    key: string;
+    country: CountryCode;
+  }>({ key: '', country: DEFAULT_PHONE_COUNTRY });
+  const phoneCountry =
+    phoneCountryState.key === formInstanceKey
+      ? phoneCountryState.country
+      : detectPhoneCountry(customer?.phone, DEFAULT_PHONE_COUNTRY);
+  const setPhoneCountry = (country: CountryCode) =>
+    setPhoneCountryState({ key: formInstanceKey, country });
+
+  const customerSchema = useMemo(
+    () => buildCustomerSchema(customer, phoneCountry),
+    [customer, phoneCountry]
+  );
 
   const {
     register,
@@ -304,7 +344,25 @@ export function CustomerFormDialog({
 
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
-  const formInstanceKey = `${open ? 'open' : 'closed'}:${customer?.id ?? 'new'}`;
+  const [customQualState, setCustomQualState] = useState<{
+    key: string;
+    enabled: boolean;
+  }>({ key: '', enabled: false });
+  const customQualMode =
+    customQualState.key === formInstanceKey
+      ? customQualState.enabled
+      : shouldStartInCustomQualificationMode(customer?.highestQualification);
+  const setCustomQualMode = (enabled: boolean) =>
+    setCustomQualState({ key: formInstanceKey, enabled });
+
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setCustomQualState({ key: '', enabled: false });
+      setPhoneCountryState({ key: '', country: DEFAULT_PHONE_COUNTRY });
+    }
+    onOpenChange(nextOpen);
+  };
+
   const [submitErrorState, setSubmitErrorState] = useState<{
     key: string;
     message: string;
@@ -321,6 +379,7 @@ export function CustomerFormDialog({
 
   const watchedPhone = useWatch({ control, name: 'phone' });
   const watchedEmail = useWatch({ control, name: 'email' });
+  const watchedQual = useWatch({ control, name: 'highestQualification' });
   const watchedServiceCategory = useWatch({ control, name: 'serviceCategory' });
   const watchedSubcategory = useWatch({ control, name: 'serviceSubcategory' });
   const watchedServiceDetails = useWatch({ control, name: 'serviceDetails' });
@@ -557,6 +616,18 @@ export function CustomerFormDialog({
       }
     }
 
+    const qualCheck = validateAndNormalizeQualification(
+      values.highestQualification,
+      customQualMode
+    );
+    if (qualCheck.error) {
+      setError('highestQualification', {
+        type: 'manual',
+        message: qualCheck.error,
+      });
+      return;
+    }
+
     const rawPassport = values.passportNumber?.trim() ?? '';
     const passportValue = settings.application.requirePassportMasking
       ? maskPassportValue(rawPassport)
@@ -567,14 +638,14 @@ export function CustomerFormDialog({
       customerCode: values.customerCode?.trim() || undefined,
       fullName: values.fullName.trim(),
       email: values.email?.trim() ?? '',
-      phone: values.phone.trim(),
+      phone: toE164PhoneNumber(values.phone, phoneCountry),
       dateOfBirth: values.dateOfBirth?.trim() ?? '',
       age:
         parsedAge !== undefined && !Number.isNaN(parsedAge) && parsedAge >= 16 && parsedAge <= 100
           ? Math.round(parsedAge)
           : undefined,
       experienceLevel: values.experienceLevel?.trim() || undefined,
-      highestQualification: values.highestQualification?.trim() || undefined,
+      highestQualification: qualCheck.value,
       nationality: values.nationality?.trim() ?? '',
       passportNumber: passportValue,
       currentCity: values.currentCity?.trim() ?? '',
@@ -602,7 +673,7 @@ export function CustomerFormDialog({
         const created = await addCustomer(payload);
         onSaved(`Registered client "${created.fullName}" (${created.customerCode}).`);
       }
-      onOpenChange(false);
+      handleDialogOpenChange(false);
     } catch (err) {
       setSubmitErrorState({
         key: submitKeyAtSubmit,
@@ -621,20 +692,20 @@ export function CustomerFormDialog({
     if (match.entityType === 'Client') {
       const existingCustomer = customers.find((c) => c.id === match.id);
       if (existingCustomer && onOpenExistingCustomer) {
-        onOpenChange(false);
+        handleDialogOpenChange(false);
         onOpenExistingCustomer(existingCustomer);
         return;
       }
-      onOpenChange(false);
+      handleDialogOpenChange(false);
       router.push(`/clients?clientId=${match.id}`);
       return;
     }
-    onOpenChange(false);
+    handleDialogOpenChange(false);
     router.push(`/leads?leadId=${match.id}`);
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         preventOutsideClose
         className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto"
@@ -730,17 +801,28 @@ export function CustomerFormDialog({
             </FormField>
 
             <FormField label="Phone" htmlFor="cust-phone" required error={errors.phone?.message}>
-              <Input
-                id="cust-phone"
-                type="tel"
-                inputMode="tel"
-                maxLength={24}
-                placeholder="e.g. +91 98765 43210"
-                {...register('phone', {
-                  onChange: () => {
-                    void trigger('phone');
-                  },
-                })}
+              <Controller
+                control={control}
+                name="phone"
+                render={({ field }) => (
+                  <InternationalPhoneInput
+                    id="cust-phone"
+                    value={field.value ?? ''}
+                    country={phoneCountry}
+                    onCountryChange={(nextCountry) => {
+                      setPhoneCountry(nextCountry);
+                      if ((field.value ?? '').trim()) {
+                        window.setTimeout(() => void trigger('phone'), 0);
+                      }
+                    }}
+                    hasError={Boolean(errors.phone)}
+                    onChange={(nextVal) => {
+                      field.onChange(nextVal);
+                      void trigger('phone');
+                    }}
+                    onBlur={field.onBlur}
+                  />
+                )}
               />
               {effectivePhoneAlert && (
                 <DuplicateContactAlert
@@ -944,30 +1026,17 @@ export function CustomerFormDialog({
               />
             </FormField>
 
-            <FormField label="Highest Qualification">
-              <Controller
-                control={control}
-                name="highestQualification"
-                render={({ field }) => (
-                  <Select
-                    value={field.value || ''}
-                    onValueChange={(v) => field.onChange(v === '__NONE__' ? '' : v)}
-                  >
-                    <SelectTrigger aria-label="Highest Qualification">
-                      <SelectValue placeholder="Select qualification" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__NONE__">Not specified</SelectItem>
-                      {QUALIFICATION_LEVELS.map((qual) => (
-                        <SelectItem key={qual} value={qual}>
-                          {qual}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
-              />
-            </FormField>
+            <HighestQualificationField
+              inputId="client-custom-qualification"
+              value={watchedQual}
+              customMode={customQualMode}
+              onCustomModeChange={setCustomQualMode}
+              error={errors.highestQualification?.message}
+              onClearError={() => clearErrors('highestQualification')}
+              onChange={(nextValue) =>
+                setValue('highestQualification', nextValue, { shouldDirty: true })
+              }
+            />
 
             <FormField label="Service Journey Step">
               <Controller
@@ -1133,7 +1202,7 @@ export function CustomerFormDialog({
           )}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => handleDialogOpenChange(false)}>
               Cancel
             </Button>
             <Button

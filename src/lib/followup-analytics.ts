@@ -1,4 +1,10 @@
 import type { Counsellor, Customer, FollowUp, Lead, LeadStage } from '@/types';
+import {
+  INTERNATIONAL_PHONE_VALIDATION_MESSAGE,
+  isValidInternationalPhone,
+  normalizeInternationalPhoneForCompare,
+  validateInternationalPhone,
+} from '@/lib/phone';
 
 export type FollowUpBucket = 'overdue' | 'due_today' | 'completed_today' | 'upcoming' | 'unscheduled';
 
@@ -245,138 +251,27 @@ export function isTodayOrPastDate(dateStr?: string, now: Date = new Date()): boo
   return (dateStr ?? '').trim() <= toLocalDateISO(now);
 }
 
-const CC_3_PREFIXES = [
-  '971',
-  '966',
-  '974',
-  '965',
-  '968',
-  '973',
-  '880',
-  '977',
-  '975',
-  '960',
-  '353',
-  '351',
-  '358',
-];
-const CC_2_PREFIXES = [
-  '91',
-  '92',
-  '94',
-  '44',
-  '60',
-  '61',
-  '64',
-  '65',
-  '49',
-  '33',
-  '39',
-  '34',
-  '31',
-  '41',
-  '43',
-  '46',
-  '47',
-  '48',
-  '81',
-  '82',
-  '86',
-  '27',
-  '20',
-];
-
 export function normalizePhoneNumber(phone: string): string {
-  let digits = phone.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('00') && digits.length > 10) {
-    digits = digits.slice(2);
-  }
-  if (digits.length > 10) {
-    const cc3 = CC_3_PREFIXES.find(
-      (cc) => digits.startsWith(cc) && digits.length - cc.length >= 7
-    );
-    if (cc3) {
-      digits = digits.slice(cc3.length);
-    } else if (digits.length === 11 && digits.startsWith('1')) {
-      digits = digits.slice(1);
-    } else {
-      const cc2 = CC_2_PREFIXES.find(
-        (cc) => digits.startsWith(cc) && digits.length - cc.length >= 7
-      );
-      if (cc2) {
-        digits = digits.slice(cc2.length);
-      } else {
-        digits = digits.slice(-10);
-      }
-    }
-  }
-  digits = digits.replace(/^0+/, '') || digits;
-  if (digits.length > 10) {
-    digits = digits.slice(-10);
-  }
-  return digits;
+  return normalizeInternationalPhoneForCompare(phone);
 }
 
-export const PHONE_VALIDATION_MESSAGE = 'Phone number must contain exactly 10 digits.';
-export const CLIENT_PHONE_VALIDATION_MESSAGE =
-  'Enter a valid phone number (7–15 digits; optional leading +, digits, spaces, hyphens, and brackets only).';
-export const EMPLOYEE_PHONE_START_MESSAGE =
-  'Phone number must start with 6, 7, 8, or 9.';
+export const PHONE_VALIDATION_MESSAGE = INTERNATIONAL_PHONE_VALIDATION_MESSAGE;
+export const CLIENT_PHONE_VALIDATION_MESSAGE = INTERNATIONAL_PHONE_VALIDATION_MESSAGE;
 
 export function isValidPhoneNumber(phone: string): boolean {
-  if (typeof phone !== 'string') return false;
-  if (!/^\d{10}$/.test(phone)) return false;
-  if (/^0{10}$/.test(phone)) return false;
-  return true;
+  return isValidInternationalPhone(phone);
 }
 
 export function isValidClientPhoneNumber(phone: string): boolean {
-  if (typeof phone !== 'string') return false;
-  const trimmed = phone.trim();
-  if (!trimmed) return false;
-  if (!/^(?:\+\s*)?[\d\s().-]+$/.test(trimmed)) return false;
-  const rawDigits = trimmed.replace(/\D/g, '');
-  if (rawDigits.length < 7 || rawDigits.length > 15) return false;
-  if (/^0+$/.test(rawDigits)) return false;
-  const normDigits = normalizePhoneNumber(trimmed);
-  if (normDigits.length < 7 || normDigits.length > 15) return false;
-  return true;
+  return isValidInternationalPhone(phone);
 }
 
 export function validateEmployeePhoneNumber(phone: string): string | null {
-  if (typeof phone !== 'string' || !phone.trim()) {
-    return PHONE_VALIDATION_MESSAGE;
-  }
-  const raw = phone;
-  if (raw.trim().startsWith('+')) {
-    const trimmed = raw.trim();
-    if (!/^\+\s*[\d\s().-]+$/.test(trimmed)) {
-      return PHONE_VALIDATION_MESSAGE;
-    }
-    const digits = trimmed.replace(/\D/g, '');
-    if (digits.length < 7 || digits.length > 15 || /^0+$/.test(digits)) {
-      return 'Enter a valid international phone number (7–15 digits).';
-    }
-    if (digits.startsWith('91') && digits.length >= 12) {
-      const sub = digits.slice(2).replace(/^0+/, '');
-      if (sub.length !== 10) return PHONE_VALIDATION_MESSAGE;
-      if (!/^[6-9]\d{9}$/.test(sub)) return EMPLOYEE_PHONE_START_MESSAGE;
-    }
-    return null;
-  }
-
-  if (!/^\d{10}$/.test(raw)) {
-    return PHONE_VALIDATION_MESSAGE;
-  }
-  if (!/^[6-9]\d{9}$/.test(raw)) {
-    return EMPLOYEE_PHONE_START_MESSAGE;
-  }
-  return null;
+  return validateInternationalPhone(phone);
 }
 
 export function isValidEmployeePhoneNumber(phone: string): boolean {
-  return validateEmployeePhoneNumber(phone) === null;
+  return isValidInternationalPhone(phone);
 }
 
 export interface ContactDuplicateMatch {

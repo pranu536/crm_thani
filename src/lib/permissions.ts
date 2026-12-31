@@ -254,6 +254,19 @@ export function findModuleForPath(pathname: string): CrmModuleDefinition | undef
   });
 }
 
+/**
+ * Normalizes any route (including route aliases and query-param views)
+ * into a canonical module reset key so leaving one CRM module and returning
+ * cleanly resets transient filters, search, sorting, view mode, and pagination.
+ */
+export function getModuleResetKey(pathname: string): string {
+  if (!pathname) return '/';
+  const matchedModule = findModuleForPath(pathname);
+  if (matchedModule) return matchedModule.key;
+  const [firstSegment] = pathname.split('/').filter(Boolean);
+  return firstSegment ? `/${firstSegment}` : '/';
+}
+
 export function getAccessibleModuleKeys(
   perms: EmployeePermissionMap,
   globalAvailability?: GlobalModuleAvailability | null

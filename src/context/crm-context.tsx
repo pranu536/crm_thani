@@ -50,6 +50,7 @@ import {
   firstDuplicateErrorMessage,
   formatContactDuplicateError,
 } from '@/lib/contact-duplicate-rpc';
+import { toE164PhoneNumber } from '@/lib/phone';
 import {
   CLIENT_PHONE_VALIDATION_MESSAGE,
   PHONE_VALIDATION_MESSAGE,
@@ -765,11 +766,12 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Omit<Lead, 'id' | 'updatedAt' | 'stage'> & { stage?: LeadStage }
   ): Promise<Lead> => {
     setDbError(null);
-    if (!isValidPhoneNumber(input.phone)) {
+    const standardizedPhone = toE164PhoneNumber(input.phone);
+    if (!isValidPhoneNumber(standardizedPhone)) {
       throw new Error(PHONE_VALIDATION_MESSAGE);
     }
     const localDuplicate = findCrossEntityContactDuplicates(
-      { email: input.email, phone: input.phone },
+      { email: input.email, phone: standardizedPhone },
       leads,
       customers
     );
@@ -780,7 +782,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
     const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
       email: input.email,
-      phone: input.phone,
+      phone: standardizedPhone,
     });
     const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
     if (remoteDuplicateMessage) {
@@ -807,7 +809,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       .insert({
         full_name: input.fullName,
         email: input.email?.trim() || null,
-        phone: input.phone,
+        phone: standardizedPhone,
         current_city: input.currentCity?.trim() || null,
         age: input.age ?? null,
         experience_level: input.experienceLevel || null,
@@ -952,7 +954,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const payload: Record<string, unknown> = {
       ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
       ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
-      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.phone !== undefined ? { phone: toE164PhoneNumber(input.phone) } : {}),
       ...(input.currentCity !== undefined
         ? { current_city: input.currentCity?.trim() || null }
         : {}),
@@ -1417,11 +1419,12 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
   ): Promise<Customer> => {
     setDbError(null);
-    if (!isValidClientPhoneNumber(input.phone)) {
+    const standardizedPhone = toE164PhoneNumber(input.phone);
+    if (!isValidClientPhoneNumber(standardizedPhone)) {
       throw new Error(CLIENT_PHONE_VALIDATION_MESSAGE);
     }
     const localDuplicate = findCrossEntityContactDuplicates(
-      { email: input.email, phone: input.phone },
+      { email: input.email, phone: standardizedPhone },
       leads,
       customers,
       { excludeLeadId: input.sourceLeadId || undefined }
@@ -1433,7 +1436,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
     const remoteDuplicate = await checkRemoteContactDuplicate(supabase, {
       email: input.email,
-      phone: input.phone,
+      phone: standardizedPhone,
       excludeLeadId: input.sourceLeadId || undefined,
     });
     const remoteDuplicateMessage = firstDuplicateErrorMessage(remoteDuplicate);
@@ -1455,7 +1458,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
         source_lead_id: input.sourceLeadId ?? null,
         full_name: input.fullName,
         email: input.email?.trim() || null,
-        phone: input.phone,
+        phone: standardizedPhone,
         date_of_birth: input.dateOfBirth || null,
         age: input.age ?? null,
         experience_level: input.experienceLevel || null,
@@ -1547,7 +1550,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
       ...(input.customerCode !== undefined ? { client_code: input.customerCode } : {}),
       ...(input.fullName !== undefined ? { full_name: input.fullName } : {}),
       ...(input.email !== undefined ? { email: input.email?.trim() || null } : {}),
-      ...(input.phone !== undefined ? { phone: input.phone } : {}),
+      ...(input.phone !== undefined ? { phone: toE164PhoneNumber(input.phone) } : {}),
       ...(input.dateOfBirth !== undefined
         ? { date_of_birth: input.dateOfBirth || null }
         : {}),
@@ -1637,13 +1640,14 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
   const addCounsellor = async (input: CounsellorMutationInput): Promise<Counsellor> => {
     setDbError(null);
-    const empPhoneErr = validateEmployeePhoneNumber(input.phone);
+    const standardizedPhone = toE164PhoneNumber(input.phone);
+    const empPhoneErr = validateEmployeePhoneNumber(standardizedPhone);
     if (empPhoneErr) {
       throw new Error(empPhoneErr);
     }
     const existingDup = findDuplicateCounsellor(
       {
-        phone: input.phone,
+        phone: standardizedPhone,
         email: input.email,
         loginEmail: input.enableLogin ? input.loginEmail || input.email : undefined,
       },
@@ -1662,7 +1666,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
       email: input.email,
       loginEmail: input.enableLogin ? input.loginEmail || input.email : undefined,
-      phone: input.phone,
+      phone: standardizedPhone,
     });
     if (remoteDup.emailMatch) {
       throw new Error(formatContactDuplicateError('email', remoteDup.emailMatch));
@@ -1676,7 +1680,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const res = await fetch('/api/admin/employees', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
+      body: JSON.stringify({ ...input, phone: standardizedPhone }),
     });
     const json = await res.json();
     if (!res.ok) {
@@ -1694,14 +1698,16 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
   ): Promise<void> => {
     setDbError(null);
     const target = counsellors.find((c) => c.id === id);
+    const standardizedPhone =
+      input.phone !== undefined ? toE164PhoneNumber(input.phone) : undefined;
     if (target) {
-      if (input.phone !== undefined) {
-        const empPhoneErr = validateEmployeePhoneNumber(input.phone);
+      if (standardizedPhone !== undefined) {
+        const empPhoneErr = validateEmployeePhoneNumber(standardizedPhone);
         if (empPhoneErr) {
           throw new Error(empPhoneErr);
         }
-        if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
-          const dup = findDuplicateCounsellor({ phone: input.phone }, counsellors, id);
+        if (normalizePhoneNumber(standardizedPhone) !== normalizePhoneNumber(target.phone)) {
+          const dup = findDuplicateCounsellor({ phone: standardizedPhone }, counsellors, id);
           if (dup) {
             throw new Error(
               formatContactDuplicateError('phone', {
@@ -1713,7 +1719,7 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
             );
           }
           const remoteDup = await checkRemoteEmployeeDuplicate(supabase, {
-            phone: input.phone,
+            phone: standardizedPhone,
             excludeCounsellorId: id,
           });
           if (remoteDup.phoneMatch) {
@@ -1749,7 +1755,11 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const res = await fetch('/api/admin/employees', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, ...input }),
+      body: JSON.stringify({
+        id,
+        ...input,
+        ...(standardizedPhone !== undefined ? { phone: standardizedPhone } : {}),
+      }),
     });
     const json = await res.json();
     if (!res.ok) {

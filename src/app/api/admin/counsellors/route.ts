@@ -3,12 +3,14 @@ import { z } from 'zod';
 import { createAdminClient, hasServiceRoleKey } from '@/lib/supabase/admin';
 import { verifyAdminCaller, upsertEmployeePermissionRows } from '@/lib/supabase/admin-auth';
 import {
-  PHONE_VALIDATION_MESSAGE,
+  toE164PhoneNumber,
+  validateInternationalPhone,
+} from '@/lib/phone';
+import {
   isValidOptionalEmail,
   isValidPersonName,
   normalizeEmail,
   normalizePhoneNumber,
-  validateEmployeePhoneNumber,
 } from '@/lib/followup-analytics';
 import { getInitials } from '@/lib/utils';
 
@@ -31,9 +33,9 @@ const createCounsellorSchema = z.object({
   email: z.string().trim().email('Enter a valid email address'),
   phone: z
     .string()
-    .min(1, PHONE_VALIDATION_MESSAGE)
+    .min(1, 'Phone number is required.')
     .superRefine((val, ctx) => {
-      const err = validateEmployeePhoneNumber(val);
+      const err = validateInternationalPhone(val);
       if (err) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
       }
@@ -66,7 +68,7 @@ const updateCounsellorSchema = z.object({
   phone: z
     .string()
     .superRefine((val, ctx) => {
-      const err = validateEmployeePhoneNumber(val);
+      const err = validateInternationalPhone(val);
       if (err) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
       }
@@ -144,6 +146,7 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    const normalizedPhone = toE164PhoneNumber(v.phone);
     const resolvedLoginEmail = normalizeEmail(v.loginEmail?.trim() || v.email);
     const password = v.password?.trim() ?? '';
     const accountActive = v.enableLogin && v.status !== 'Inactive';
@@ -151,7 +154,7 @@ export async function POST(request: Request) {
     const dupMsg = await checkEmployeeContactConflict(auth.supabase, {
       email: v.email,
       loginEmail: v.enableLogin ? resolvedLoginEmail : null,
-      phone: v.phone,
+      phone: normalizedPhone,
     });
     if (dupMsg) {
       return NextResponse.json({ error: dupMsg }, { status: 409 });
@@ -216,7 +219,7 @@ export async function POST(request: Request) {
         name: v.name,
         email: v.email.toLowerCase(),
         login_email: v.enableLogin ? resolvedLoginEmail : null,
-        phone: v.phone,
+        phone: normalizedPhone,
         specialization: v.specialization,
         status: v.status,
         avatar_initials: getInitials(v.name) || 'CN',
@@ -441,7 +444,7 @@ export async function PATCH(request: Request) {
         name: v.name ?? existing.name,
         email: (v.email ?? existing.email).toLowerCase(),
         login_email: nextUserId || v.enableLogin ? nextLoginEmail : existing.login_email,
-        phone: v.phone ?? existing.phone,
+        phone: v.phone !== undefined ? toE164PhoneNumber(v.phone) : existing.phone,
         specialization: v.specialization ?? existing.specialization,
         status: nextStatus,
         avatar_initials: v.name ? getInitials(v.name) || 'CN' : existing.avatar_initials,

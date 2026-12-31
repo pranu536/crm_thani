@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay, matchesPhoneSearch } from '@/lib/phone';
 
 interface CounsellorProfileDialogProps {
   counsellor: Counsellor | null;
@@ -52,7 +53,7 @@ export function CounsellorProfileDialog({
     return assignedLeads.filter(
       (l) =>
         l.fullName.toLowerCase().includes(q) ||
-        l.phone.toLowerCase().includes(q) ||
+        matchesPhoneSearch(l.phone, q) ||
         (l.email ?? '').toLowerCase().includes(q) ||
         l.interestedDestination.toLowerCase().includes(q) ||
         l.interestedVisaType.toLowerCase().includes(q)
@@ -131,7 +132,7 @@ export function CounsellorProfileDialog({
             </span>
             <span className="flex items-center gap-1.5">
               <Phone className="h-4 w-4 text-slate-400" />
-              {counsellor.phone}
+              {formatPhoneForDisplay(counsellor.phone)}
             </span>
             <span className="flex items-center gap-1.5">
               <Award className="h-4 w-4 text-slate-400" />
@@ -220,7 +221,8 @@ export function CounsellorProfileDialog({
                             {l.fullName}
                           </p>
                           <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                            {l.phone} · {l.interestedDestination} · {l.interestedVisaType}
+                            {formatPhoneForDisplay(l.phone)} · {l.interestedDestination} ·{' '}
+                            {l.interestedVisaType}
                           </p>
                         </div>
                         <StatusBadge status={displayStatus} />

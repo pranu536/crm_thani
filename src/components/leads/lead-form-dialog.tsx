@@ -24,12 +24,17 @@ import {
   LEAD_STAGES,
   LEAD_STATUSES,
   LOST_REASONS,
-  QUALIFICATION_LEVELS,
   VISA_TYPES,
   formatLeadStatusLabel,
 } from '@/lib/constants';
 import {
-  PHONE_VALIDATION_MESSAGE,
+  DEFAULT_PHONE_COUNTRY,
+  detectPhoneCountry,
+  toE164PhoneNumber,
+  validateInternationalPhone,
+  type CountryCode,
+} from '@/lib/phone';
+import {
   findCrossEntityContactDuplicates,
   isTodayOrFutureDate,
   isTodayOrPastDate,
@@ -40,7 +45,6 @@ import {
   isValidOptionalEmail,
   isValidOptionalTextNoWhitespaceOnly,
   isValidPersonName,
-  isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
   parseTimeTo24Hour,
@@ -78,6 +82,12 @@ import {
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
 import { CountrySelect } from '@/components/shared/country-select';
+import { InternationalPhoneInput } from '@/components/shared/international-phone-input';
+import {
+  HighestQualificationField,
+  shouldStartInCustomQualificationMode,
+  validateAndNormalizeQualification,
+} from '@/components/shared/highest-qualification-field';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 import { TimePickerInput } from '@/components/shared/time-picker-input';
 
@@ -91,7 +101,10 @@ const VALID_LEAD_STAGE_SET = new Set<string>([
   'Lost',
 ]);
 
-function buildLeadSchema(existingLead?: Lead | null) {
+function buildLeadSchema(
+  existingLead?: Lead | null,
+  selectedPhoneCountry: CountryCode = DEFAULT_PHONE_COUNTRY
+) {
   const isEditing = Boolean(existingLead);
   return z
     .object({
@@ -101,10 +114,15 @@ function buildLeadSchema(existingLead?: Lead | null) {
         .trim()
         .refine(isValidOptionalEmail, 'Enter a valid email address')
         .optional(),
-      phone: z
-        .string()
-        .min(1, PHONE_VALIDATION_MESSAGE)
-        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
+      phone: z.string().superRefine((val, ctx) => {
+        const phoneErr = validateInternationalPhone(val, selectedPhoneCountry);
+        if (phoneErr) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: phoneErr,
+          });
+        }
+      }),
       currentCity: z.string().optional(),
       age: z.string().optional(),
       experienceLevel: z.string().optional(),
@@ -333,8 +351,6 @@ interface LeadFormDialogProps {
   onOpenExistingLead?: (lead: Lead) => void;
 }
 
-const QUALIFICATION_LIST = QUALIFICATION_LEVELS as readonly string[];
-
 export function LeadFormDialog({
   open,
   onOpenChange,
@@ -378,14 +394,30 @@ export function LeadFormDialog({
   const customQualMode =
     customQualState.key === formInstanceKey
       ? customQualState.enabled
-      : Boolean(
-          lead?.highestQualification &&
-            !QUALIFICATION_LIST.includes(lead.highestQualification)
-        );
+      : shouldStartInCustomQualificationMode(lead?.highestQualification);
   const setCustomQualMode = (enabled: boolean) =>
     setCustomQualState({ key: formInstanceKey, enabled });
 
-  const schema = useMemo(() => buildLeadSchema(lead), [lead]);
+  const [phoneCountryState, setPhoneCountryState] = useState<{
+    key: string;
+    country: CountryCode;
+  }>({ key: '', country: DEFAULT_PHONE_COUNTRY });
+  const phoneCountry =
+    phoneCountryState.key === formInstanceKey
+      ? phoneCountryState.country
+      : detectPhoneCountry(lead?.phone, DEFAULT_PHONE_COUNTRY);
+  const setPhoneCountry = (country: CountryCode) =>
+    setPhoneCountryState({ key: formInstanceKey, country });
+
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setCustomQualState({ key: '', enabled: false });
+      setPhoneCountryState({ key: '', country: DEFAULT_PHONE_COUNTRY });
+    }
+    onOpenChange(nextOpen);
+  };
+
+  const schema = useMemo(() => buildLeadSchema(lead, phoneCountry), [lead, phoneCountry]);
 
   const activeCounsellors = useMemo(
     () => counsellors.filter((c) => c.status === 'Active'),
@@ -699,10 +731,14 @@ export function LeadFormDialog({
       }
     }
 
-    if (customQualMode && !values.highestQualification?.trim()) {
+    const qualCheck = validateAndNormalizeQualification(
+      values.highestQualification,
+      customQualMode
+    );
+    if (qualCheck.error) {
       setError('highestQualification', {
         type: 'manual',
-        message: 'Please enter the custom highest qualification.',
+        message: qualCheck.error,
       });
       return;
     }
@@ -718,7 +754,7 @@ export function LeadFormDialog({
     const payload = {
       fullName: values.fullName.trim(),
       email: values.email?.trim() ?? '',
-      phone: values.phone.trim(),
+      phone: toE164PhoneNumber(values.phone, phoneCountry),
       currentCity: values.currentCity?.trim() ?? '',
       interestedDestination: values.interestedDestination.trim(),
       interestedVisaType: values.interestedVisaType.trim(),
@@ -727,7 +763,7 @@ export function LeadFormDialog({
           ? Math.round(parsedAge)
           : undefined,
       experienceLevel: values.experienceLevel?.trim() || undefined,
-      highestQualification: values.highestQualification?.trim() || undefined,
+      highestQualification: qualCheck.value,
       serviceCategory: (values.serviceCategory?.trim() || undefined) as
         | ImmigrationServiceCategory
         | undefined,
@@ -775,7 +811,7 @@ export function LeadFormDialog({
         await addLead(payload);
         onSaved(`Added new lead "${values.fullName.trim()}".`);
       }
-      onOpenChange(false);
+      handleDialogOpenChange(false);
     } catch (err) {
       setSubmitErrorState({
         key: submitKeyAtSubmit,
@@ -794,15 +830,15 @@ export function LeadFormDialog({
     if (match.entityType === 'Lead') {
       const existingLead = leads.find((l) => l.id === match.id);
       if (existingLead && onOpenExistingLead) {
-        onOpenChange(false);
+        handleDialogOpenChange(false);
         onOpenExistingLead(existingLead);
         return;
       }
-      onOpenChange(false);
+      handleDialogOpenChange(false);
       router.push(`/leads?leadId=${match.id}`);
       return;
     }
-    onOpenChange(false);
+    handleDialogOpenChange(false);
     router.push(`/clients?clientId=${match.id}`);
   };
 
@@ -816,13 +852,8 @@ export function LeadFormDialog({
     : ['New', 'Contacted', 'Interested', 'Documents Pending', 'Payment Pending'];
   const editableStages = LEAD_STAGES.filter((s) => allowedFormStages.includes(s.id));
 
-  const qualSelectVal =
-    customQualMode || (watchedQual && !QUALIFICATION_LIST.includes(watchedQual))
-      ? '__CUSTOM__'
-      : watchedQual || '';
-
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         preventOutsideClose
         className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto"
@@ -887,17 +918,28 @@ export function LeadFormDialog({
             </FormField>
 
             <FormField label="Phone Number" htmlFor="lead-phone" required error={errors.phone?.message}>
-              <Input
-                id="lead-phone"
-                type="tel"
-                inputMode="numeric"
-                maxLength={10}
-                placeholder="10-digit phone number (e.g. 9876543210)"
-                {...register('phone', {
-                  onChange: () => {
-                    void trigger('phone');
-                  },
-                })}
+              <Controller
+                control={control}
+                name="phone"
+                render={({ field }) => (
+                  <InternationalPhoneInput
+                    id="lead-phone"
+                    value={field.value ?? ''}
+                    country={phoneCountry}
+                    onCountryChange={(nextCountry) => {
+                      setPhoneCountry(nextCountry);
+                      if ((field.value ?? '').trim()) {
+                        window.setTimeout(() => void trigger('phone'), 0);
+                      }
+                    }}
+                    hasError={Boolean(errors.phone)}
+                    onChange={(nextVal) => {
+                      field.onChange(nextVal);
+                      void trigger('phone');
+                    }}
+                    onBlur={field.onBlur}
+                  />
+                )}
               />
               {effectivePhoneAlert && (
                 <DuplicateContactAlert
@@ -1041,55 +1083,17 @@ export function LeadFormDialog({
               />
             </FormField>
 
-            <FormField
-              label="Highest Qualification"
+            <HighestQualificationField
+              inputId="lead-custom-qualification"
+              value={watchedQual}
+              customMode={customQualMode}
+              onCustomModeChange={setCustomQualMode}
               error={errors.highestQualification?.message}
-            >
-              <Select
-                value={qualSelectVal}
-                onValueChange={(v) => {
-                  clearErrors('highestQualification');
-                  if (v === '__NONE__') {
-                    setCustomQualMode(false);
-                    setValue('highestQualification', '');
-                  } else if (v === '__CUSTOM__') {
-                    setCustomQualMode(true);
-                    if (!watchedQual || QUALIFICATION_LIST.includes(watchedQual)) {
-                      setValue('highestQualification', '');
-                    }
-                  } else {
-                    setCustomQualMode(false);
-                    setValue('highestQualification', v);
-                  }
-                }}
-              >
-                <SelectTrigger aria-label="Highest Qualification">
-                  <SelectValue placeholder="Select qualification" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__NONE__">Not specified</SelectItem>
-                  {QUALIFICATION_LEVELS.map((qual) => (
-                    <SelectItem key={qual} value={qual}>
-                      {qual}
-                    </SelectItem>
-                  ))}
-                  <SelectItem value="__CUSTOM__">Custom</SelectItem>
-                </SelectContent>
-              </Select>
-              {qualSelectVal === '__CUSTOM__' && (
-                <Input
-                  id="lead-custom-qualification"
-                  className="mt-2"
-                  placeholder="Enter custom highest qualification"
-                  aria-label="Custom Highest Qualification"
-                  value={watchedQual ?? ''}
-                  onChange={(e) => {
-                    clearErrors('highestQualification');
-                    setValue('highestQualification', e.target.value, { shouldDirty: true });
-                  }}
-                />
-              )}
-            </FormField>
+              onClearError={() => clearErrors('highestQualification')}
+              onChange={(nextValue) =>
+                setValue('highestQualification', nextValue, { shouldDirty: true })
+              }
+            />
 
             <FormField label="Lead Source" error={errors.source?.message}>
               <Controller
@@ -1427,7 +1431,7 @@ export function LeadFormDialog({
           )}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => handleDialogOpenChange(false)}>
               Cancel
             </Button>
             <Button

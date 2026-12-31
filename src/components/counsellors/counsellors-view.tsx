@@ -25,6 +25,7 @@ import { COUNSELLOR_STATUSES } from '@/lib/constants';
 import { hasLeadManageAllPermission } from '@/lib/permissions';
 import { computePortfolioSummaryCounts } from '@/lib/followup-analytics';
 import { cn } from '@/lib/utils';
+import { formatPhoneForDisplay, matchesPhoneSearch } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
@@ -85,6 +86,7 @@ export function CounsellorsView() {
     if (prevPathnameRef.current !== pathname) {
       prevPathnameRef.current = pathname;
       const t = window.setTimeout(() => {
+        setViewMode('list');
         setSearch('');
         setDepartmentFilter('ALL');
         setRoleFilter('ALL');
@@ -142,7 +144,7 @@ export function CounsellorsView() {
         if (!q) return true;
         return (
           c.name.toLowerCase().includes(q) ||
-          c.phone.toLowerCase().includes(q) ||
+          matchesPhoneSearch(c.phone, q) ||
           c.email.toLowerCase().includes(q) ||
           c.specialization.toLowerCase().includes(q)
         );
@@ -404,7 +406,7 @@ export function CounsellorsView() {
                   </p>
                   <p className="flex items-center gap-2">
                     <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                    <span>{c.phone}</span>
+                    <span>{formatPhoneForDisplay(c.phone)}</span>
                   </p>
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-800/40">
                     <span className="flex items-center gap-1.5 truncate text-[11px]">

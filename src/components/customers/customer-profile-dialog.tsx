@@ -20,6 +20,7 @@ import {
 import type { Customer, FollowUpType } from '@/types';
 import { LEAD_FOLLOW_UP_TYPES } from '@/lib/constants';
 import { cn, formatCurrency, formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -324,7 +325,8 @@ export function CustomerProfileDialog({
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Phone className="h-4 w-4 text-slate-400 shrink-0" />
-                  <span className="text-slate-500 dark:text-slate-400">Phone:</span> {customer.phone}
+                  <span className="text-slate-500 dark:text-slate-400">Phone:</span>{' '}
+                  {formatPhoneForDisplay(customer.phone)}
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <CalendarDays className="h-4 w-4 text-slate-400 shrink-0" />

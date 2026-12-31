@@ -199,13 +199,7 @@ export const EXPERIENCE_LEVELS = [
   '7+ years',
 ] as const;
 
-export const QUALIFICATION_LEVELS = [
-  'High School / 12th',
-  'Diploma',
-  "Bachelor's",
-  "Master's",
-  'Ph.D.',
-] as const;
+export { QUALIFICATION_LEVELS } from './qualification';
 
 export const DEFAULT_IMMIGRATION_JOURNEY: ImmigrationJourneyStep[] = [
   {

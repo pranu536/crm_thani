@@ -9,7 +9,7 @@ import { LoginView } from '@/components/auth/login-view';
 import { AccessRestricted } from '@/components/auth/access-restricted';
 import { Button } from '@/components/ui/button';
 import { useCRM } from '@/context/crm-context';
-import { findModuleForPath } from '@/lib/permissions';
+import { findModuleForPath, getModuleResetKey } from '@/lib/permissions';
 import { getFirstAllowedRoute, isRouteAllowed } from '@/lib/rbac';
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -31,6 +31,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [migrating, setMigrating] = useState(false);
   const [migrationMsg, setMigrationMsg] = useState<string | null>(null);
 
+  const moduleResetKey = getModuleResetKey(pathname);
   const isLoginRoute = pathname === '/login' || pathname?.startsWith('/login/');
 
   const activeEmployeePerms = session.counsellorId
@@ -179,7 +180,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 />
               )}
 
-              <div className={showChildrenContent ? undefined : 'hidden'} aria-hidden={!showChildrenContent}>
+              <div
+                key={moduleResetKey}
+                className={showChildrenContent ? undefined : 'hidden'}
+                aria-hidden={!showChildrenContent}
+              >
                 {children}
               </div>
             </div>

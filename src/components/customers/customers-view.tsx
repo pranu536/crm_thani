@@ -20,6 +20,7 @@ import type { Customer } from '@/types';
 import { CUSTOMER_STATUSES } from '@/lib/constants';
 import { computePortfolioSummaryCounts } from '@/lib/followup-analytics';
 import { getInitials } from '@/lib/utils';
+import { formatPhoneForDisplay, matchesPhoneSearch } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
@@ -75,6 +76,7 @@ export function CustomersView() {
     if (prevPathnameRef.current !== pathname) {
       prevPathnameRef.current = pathname;
       const t = window.setTimeout(() => {
+        setViewMode('cards');
         setSearch('');
         setStatusFilter('ALL');
         setDestinationFilter('ALL');
@@ -106,6 +108,7 @@ export function CustomersView() {
           c.customerCode.toLowerCase().includes(q) ||
           c.fullName.toLowerCase().includes(q) ||
           (c.email ?? '').toLowerCase().includes(q) ||
+          matchesPhoneSearch(c.phone, q) ||
           (c.nationality ?? '').toLowerCase().includes(q) ||
           (c.currentCity ?? '').toLowerCase().includes(q) ||
           c.interestedDestination.toLowerCase().includes(q) ||
@@ -385,7 +388,7 @@ export function CustomersView() {
                             )}
                             <p className="flex items-center gap-2 truncate">
                               <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                              <span className="truncate">{customer.phone}</span>
+                              <span className="truncate">{formatPhoneForDisplay(customer.phone)}</span>
                             </p>
                           </div>
 
@@ -482,7 +485,7 @@ export function CustomersView() {
                         </TableCell>
                         <TableCell className="px-3 py-2 max-w-[190px]">
                           <p className="truncate text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                            {customer.phone}
+                            {formatPhoneForDisplay(customer.phone)}
                           </p>
                           <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                             {customer.email || '—'}

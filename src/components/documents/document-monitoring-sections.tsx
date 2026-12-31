@@ -19,6 +19,7 @@ import {
   evaluateDocumentExpiry,
 } from '@/lib/document-management';
 import { cn, formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import { useIsClient } from '@/lib/hooks';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -269,7 +270,9 @@ export function DocumentMonitoringSections({
                           <TableCell className="font-semibold text-xs text-slate-900 dark:text-slate-100">
                             {row.clientName}
                           </TableCell>
-                          <TableCell className="whitespace-nowrap text-xs">{row.phone}</TableCell>
+                          <TableCell className="whitespace-nowrap text-xs">
+                            {formatPhoneForDisplay(row.phone)}
+                          </TableCell>
                           <TableCell className="whitespace-nowrap text-xs">
                             {row.serviceType}
                           </TableCell>

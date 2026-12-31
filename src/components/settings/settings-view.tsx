@@ -48,6 +48,13 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { InternationalPhoneInput } from '@/components/shared/international-phone-input';
+import {
+  DEFAULT_PHONE_COUNTRY,
+  toE164PhoneNumber,
+  validateInternationalPhone,
+  type CountryCode,
+} from '@/lib/phone';
 import { NoticeBanner } from '@/components/shared/notice-banner';
 import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-editor';
 import { DocumentNumberingCard } from '@/components/settings/document-numbering-card';
@@ -106,6 +113,8 @@ export function SettingsView() {
   } = useCRM();
   const [prevSettings, setPrevSettings] = useState<AppSettings>(settings);
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [companyPhoneCountry, setCompanyPhoneCountry] = useState<CountryCode>(DEFAULT_PHONE_COUNTRY);
+  const [companyPhoneError, setCompanyPhoneError] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>('');
@@ -188,8 +197,26 @@ export function SettingsView() {
 
   const handleSave = async () => {
     if (!permissions.canAccessAdminSettings) return;
+    const rawCompanyPhone = draft.company.phone?.trim() ?? '';
+    if (rawCompanyPhone) {
+      const phoneErr = validateInternationalPhone(rawCompanyPhone, companyPhoneCountry);
+      if (phoneErr) {
+        setCompanyPhoneError(phoneErr);
+        setNotice(phoneErr);
+        return;
+      }
+    }
+    setCompanyPhoneError(undefined);
+    const nextDraft: AppSettings = {
+      ...draft,
+      company: {
+        ...draft.company,
+        phone: rawCompanyPhone ? toE164PhoneNumber(rawCompanyPhone, companyPhoneCountry) : '',
+      },
+      appearance: settings.appearance,
+    };
     try {
-      await updateSettings({ ...draft, appearance: settings.appearance });
+      await updateSettings(nextDraft);
       setNotice('Settings saved.');
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Failed to save workspace settings.');
@@ -476,17 +503,19 @@ export function SettingsView() {
                 />
               </FormField>
 
-              <FormField label="Contact Phone" htmlFor="set-co-phone">
-                <Input
+              <FormField label="Contact Phone" htmlFor="set-co-phone" error={companyPhoneError}>
+                <InternationalPhoneInput
                   id="set-co-phone"
-                  placeholder="Enter contact phone"
                   value={draft.company.phone}
-                  onChange={(e) =>
+                  hasError={Boolean(companyPhoneError)}
+                  onCountryChange={(country) => setCompanyPhoneCountry(country)}
+                  onChange={(nextVal) => {
+                    setCompanyPhoneError(undefined);
                     setDraft((prev) => ({
                       ...prev,
-                      company: { ...prev.company, phone: e.target.value },
-                    }))
-                  }
+                      company: { ...prev.company, phone: nextVal },
+                    }));
+                  }}
                 />
               </FormField>
 

@@ -12,14 +12,19 @@ import {
   normalizeEmployeePermissions,
 } from '@/lib/permissions';
 import {
-  PHONE_VALIDATION_MESSAGE,
+  DEFAULT_PHONE_COUNTRY,
+  detectPhoneCountry,
+  toE164PhoneNumber,
+  validateInternationalPhone,
+  type CountryCode,
+} from '@/lib/phone';
+import {
   findDuplicateCounsellor,
   isValidOptionalEmail,
   isValidOptionalTextNoWhitespaceOnly,
   isValidPersonName,
   normalizeEmail,
   normalizePhoneNumber,
-  validateEmployeePhoneNumber,
 } from '@/lib/followup-analytics';
 import {
   checkRemoteEmployeeDuplicate,
@@ -47,6 +52,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { FormField } from '@/components/shared/form-field';
+import { InternationalPhoneInput } from '@/components/shared/international-phone-input';
 import {
   DuplicateContactAlert,
   DuplicateSummaryBanner,
@@ -54,13 +60,16 @@ import {
 } from '@/components/shared/duplicate-contact-alert';
 import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-editor';
 
-function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
+function buildCounsellorSchema(
+  existingCounsellor?: Counsellor | null,
+  selectedPhoneCountry: CountryCode = DEFAULT_PHONE_COUNTRY
+) {
   const requiresInitialPassword = !existingCounsellor?.account;
   return z
     .object({
       name: z.string().trim().min(2, 'Employee name is required'),
       email: z.string().trim().email('Enter a valid email address'),
-      phone: z.string().min(1, PHONE_VALIDATION_MESSAGE),
+      phone: z.string().min(1, 'Phone number is required.'),
       specialization: z.string().trim().min(2, 'Specialization is required'),
       status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
       targetConversions: z.string().trim().min(1, 'Conversion target is required'),
@@ -91,7 +100,7 @@ function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
         });
       }
 
-      const phoneError = validateEmployeePhoneNumber(data.phone);
+      const phoneError = validateInternationalPhone(data.phone, selectedPhoneCountry);
       if (phoneError) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -174,8 +183,21 @@ export function CounsellorFormDialog({
   } = useCRM();
   const isEditing = Boolean(counsellor);
   const supabase = useMemo(() => createClient(), []);
-  const counsellorSchema = useMemo(() => buildCounsellorSchema(counsellor), [counsellor]);
   const formInstanceKey = `${open ? 'open' : 'closed'}:${counsellor?.id ?? 'new'}`;
+  const [phoneCountryState, setPhoneCountryState] = useState<{
+    key: string;
+    country: CountryCode;
+  }>({ key: '', country: DEFAULT_PHONE_COUNTRY });
+  const phoneCountry =
+    phoneCountryState.key === formInstanceKey
+      ? phoneCountryState.country
+      : detectPhoneCountry(counsellor?.phone, DEFAULT_PHONE_COUNTRY);
+  const setPhoneCountry = (country: CountryCode) =>
+    setPhoneCountryState({ key: formInstanceKey, country });
+  const counsellorSchema = useMemo(
+    () => buildCounsellorSchema(counsellor, phoneCountry),
+    [counsellor, phoneCountry]
+  );
   const [accountError, setAccountError] = useState<string | null>(null);
   const [remoteEmailState, setRemoteEmailState] = useState<{
     key: string;
@@ -572,7 +594,7 @@ export function CounsellorFormDialog({
     const payload = {
       name: values.name.trim(),
       email: values.email.trim(),
-      phone: values.phone.trim(),
+      phone: toE164PhoneNumber(values.phone.trim(), phoneCountry),
       specialization: values.specialization.trim(),
       status: values.status,
       targetConversions: Number(values.targetConversions),
@@ -604,7 +626,7 @@ export function CounsellorFormDialog({
     if (!isValidPersonName(watchedName)) return false;
     const trimmedEmail = normalizeEmail(watchedEmail);
     if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) return false;
-    if (validateEmployeePhoneNumber(watchedPhone ?? '') !== null) return false;
+    if (validateInternationalPhone(watchedPhone ?? '', phoneCountry) !== null) return false;
     if ((watchedSpec ?? '').trim().length < 2) return false;
     if (!selectedStatus) return false;
     const targetTrimmed = (watchedTarget ?? '').trim();
@@ -623,6 +645,7 @@ export function CounsellorFormDialog({
     watchedName,
     watchedEmail,
     watchedPhone,
+    phoneCountry,
     watchedSpec,
     selectedStatus,
     watchedTarget,
@@ -645,7 +668,10 @@ export function CounsellorFormDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) setAccountError(null);
+        if (!nextOpen) {
+          setAccountError(null);
+          setPhoneCountryState({ key: '', country: DEFAULT_PHONE_COUNTRY });
+        }
         onOpenChange(nextOpen);
       }}
     >
@@ -722,19 +748,30 @@ export function CounsellorFormDialog({
             </FormField>
 
             <FormField label="Phone" htmlFor="cns-phone" required error={errors.phone?.message}>
-              <Input
+              <Controller
+                control={control}
+                name="phone"
+                render={({ field }) => (
+                  <InternationalPhoneInput
                     id="cns-phone"
-                    type="tel"
-                    inputMode="tel"
-                    maxLength={16}
-                    placeholder="10-digit mobile (starts with 6–9) or +country code"
-                    {...register('phone', {
-                      onChange: () => {
-                        if (accountError) setAccountError(null);
-                        void trigger('phone');
-                      },
-                    })}
+                    value={field.value ?? ''}
+                    country={phoneCountry}
+                    onCountryChange={(nextCountry) => {
+                      setPhoneCountry(nextCountry);
+                      if ((field.value ?? '').trim()) {
+                        window.setTimeout(() => void trigger('phone'), 0);
+                      }
+                    }}
+                    hasError={Boolean(errors.phone)}
+                    onChange={(nextVal) => {
+                      field.onChange(nextVal);
+                      if (accountError) setAccountError(null);
+                      void trigger('phone');
+                    }}
+                    onBlur={field.onBlur}
                   />
+                )}
+              />
               {effectivePhoneMatch && (
                 <DuplicateContactAlert
                   field="phone"
@@ -951,7 +988,15 @@ export function CounsellorFormDialog({
           )}
 
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setAccountError(null);
+                setPhoneCountryState({ key: '', country: DEFAULT_PHONE_COUNTRY });
+                onOpenChange(false);
+              }}
+            >
               Cancel
             </Button>
             <Button

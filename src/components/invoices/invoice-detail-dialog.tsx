@@ -17,6 +17,7 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { APP_BRAND, PAYMENT_METHODS } from '@/lib/constants';
 import { useCRM } from '@/context/crm-context';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import type { Invoice, PaymentMethod } from '@/types';
 
 interface InvoiceDetailDialogProps {
@@ -126,7 +127,10 @@ export function InvoiceDetailDialog({
               </p>
               {(settings.company.supportEmail || settings.company.phone) && (
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {[settings.company.supportEmail, settings.company.phone]
+                  {[
+                    settings.company.supportEmail,
+                    formatPhoneForDisplay(settings.company.phone),
+                  ]
                     .filter(Boolean)
                     .join(' · ')}
                 </p>
@@ -167,7 +171,9 @@ export function InvoiceDetailDialog({
                 <p className="text-xs text-slate-600 dark:text-slate-400">{invoice.customerEmail}</p>
               )}
               {invoice.customerPhone && (
-                <p className="text-xs text-slate-600 dark:text-slate-400">{invoice.customerPhone}</p>
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  {formatPhoneForDisplay(invoice.customerPhone)}
+                </p>
               )}
             </div>
 

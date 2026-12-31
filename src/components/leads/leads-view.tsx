@@ -24,6 +24,7 @@ import {
   formatLeadStageLabel,
 } from '@/lib/constants';
 import { cn } from '@/lib/utils';
+import { matchesPhoneSearch } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
@@ -141,7 +142,7 @@ export function LeadsView() {
         return (
           lead.fullName.toLowerCase().includes(q) ||
           (lead.email ?? '').toLowerCase().includes(q) ||
-          lead.phone.toLowerCase().includes(q) ||
+          matchesPhoneSearch(lead.phone, q) ||
           (lead.currentCity ?? '').toLowerCase().includes(q) ||
           (lead.referralName ?? '').toLowerCase().includes(q) ||
           (lead.partnerAgencyName ?? '').toLowerCase().includes(q)

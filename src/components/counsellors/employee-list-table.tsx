@@ -14,6 +14,7 @@ import {
 import type { Counsellor } from '@/types';
 import { useCRM } from '@/context/crm-context';
 import { formatDate } from '@/lib/utils';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -159,7 +160,7 @@ export function EmployeeListTable({
                     </div>
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-xs font-medium text-slate-700 dark:text-slate-200">
-                    {emp.phone}
+                    {formatPhoneForDisplay(emp.phone)}
                   </TableCell>
                   <TableCell className="text-xs text-slate-600 dark:text-slate-300">
                     <div className="min-w-[160px]">

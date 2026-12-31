@@ -26,6 +26,7 @@ import {
   formatTime24To12Hour,
   parseFollowUpTimestamp,
 } from '@/lib/followup-analytics';
+import { formatPhoneForDisplay } from '@/lib/phone';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
@@ -259,7 +260,7 @@ export function LeadDetailDialog({
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Phone className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                  <span>{liveLead.phone}</span>
+                  <span>{formatPhoneForDisplay(liveLead.phone)}</span>
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                   <Globe className="h-3.5 w-3.5 text-slate-400 shrink-0" />
