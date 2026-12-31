@@ -17,9 +17,9 @@ import {
   isValidOptionalEmail,
   isValidOptionalTextNoWhitespaceOnly,
   isValidPersonName,
-  isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
+  validateEmployeePhoneNumber,
 } from '@/lib/followup-analytics';
 import {
   checkRemoteEmployeeDuplicate,
@@ -55,22 +55,15 @@ import {
 import { PermissionMatrixEditor } from '@/components/shared/permission-matrix-editor';
 
 function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
-  const isEditing = Boolean(existingCounsellor);
+  const requiresInitialPassword = !existingCounsellor?.account;
   return z
     .object({
       name: z.string().trim().min(2, 'Employee name is required'),
       email: z.string().trim().email('Enter a valid email address'),
-      phone: z
-        .string()
-        .min(1, PHONE_VALIDATION_MESSAGE)
-        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
+      phone: z.string().min(1, PHONE_VALIDATION_MESSAGE),
       specialization: z.string().trim().min(2, 'Specialization is required'),
       status: z.enum(COUNSELLOR_STATUSES as [CounsellorStatus, ...CounsellorStatus[]]),
-      targetConversions: z
-        .number({ message: 'Enter a whole number between 1 and 200' })
-        .int('Conversion target must be a whole number')
-        .min(1, 'Target must be at least 1')
-        .max(200, 'Target cannot exceed 200'),
+      targetConversions: z.string().trim().min(1, 'Conversion target is required'),
       enableLogin: z.boolean(),
       loginEmail: z
         .string()
@@ -89,14 +82,21 @@ function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
       ),
     })
     .superRefine((data, ctx) => {
-      const nameChanged =
-        !isEditing || data.name.trim() !== (existingCounsellor?.name ?? '').trim();
-      if (nameChanged && !isValidPersonName(data.name)) {
+      if (!isValidPersonName(data.name)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message:
-            'Employee name may contain only letters, spaces, hyphens (-), apostrophes (\'), and periods.',
+            'Employee name may contain only letters, spaces, hyphens (-), and apostrophes (\').',
           path: ['name'],
+        });
+      }
+
+      const phoneError = validateEmployeePhoneNumber(data.phone);
+      if (phoneError) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: phoneError,
+          path: ['phone'],
         });
       }
 
@@ -106,6 +106,44 @@ function buildCounsellorSchema(existingCounsellor?: Counsellor | null) {
           message: 'Specialization cannot contain only spaces.',
           path: ['specialization'],
         });
+      }
+
+      const targetNum = Number(data.targetConversions);
+      if (
+        !/^\d+$/.test(data.targetConversions) ||
+        Number.isNaN(targetNum) ||
+        targetNum < 1 ||
+        targetNum > 200
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Enter a whole number between 1 and 200.',
+          path: ['targetConversions'],
+        });
+      }
+
+      if (data.enableLogin) {
+        const rawPwd = data.password ?? '';
+        const trimmedPwd = rawPwd.trim();
+        if (rawPwd.length > 0 && trimmedPwd.length === 0) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Password cannot contain only spaces.',
+            path: ['password'],
+          });
+        } else if (requiresInitialPassword && trimmedPwd.length < 6) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Set an initial password of at least 6 characters.',
+            path: ['password'],
+          });
+        } else if (trimmedPwd.length > 0 && trimmedPwd.length < 6) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: 'Password must be at least 6 characters.',
+            path: ['password'],
+          });
+        }
       }
     });
 }
@@ -170,7 +208,7 @@ export function CounsellorFormDialog({
       phone: '',
       specialization: '',
       status: 'Active',
-      targetConversions: 12,
+      targetConversions: '',
       enableLogin: true,
       loginEmail: '',
       password: '',
@@ -178,11 +216,15 @@ export function CounsellorFormDialog({
     },
   });
 
+  const watchedName = useWatch({ control, name: 'name' });
   const enableLogin = useWatch({ control, name: 'enableLogin' });
   const selectedStatus = useWatch({ control, name: 'status' });
   const watchedEmail = useWatch({ control, name: 'email' });
   const watchedPhone = useWatch({ control, name: 'phone' });
+  const watchedSpec = useWatch({ control, name: 'specialization' });
+  const watchedTarget = useWatch({ control, name: 'targetConversions' });
   const watchedLoginEmail = useWatch({ control, name: 'loginEmail' });
+  const watchedPassword = useWatch({ control, name: 'password' });
 
   const localDuplicateDetails = useMemo(() => {
     const normPhone = normalizePhoneNumber(watchedPhone ?? '');
@@ -386,7 +428,7 @@ export function CounsellorFormDialog({
         phone: counsellor.phone,
         specialization: counsellor.specialization,
         status: counsellor.status,
-        targetConversions: counsellor.targetConversions,
+        targetConversions: String(counsellor.targetConversions ?? ''),
         enableLogin: counsellor.account?.enabled ?? Boolean(counsellor.account),
         loginEmail: counsellor.account?.loginEmail ?? counsellor.email,
         password: '',
@@ -402,7 +444,7 @@ export function CounsellorFormDialog({
         phone: '',
         specialization: '',
         status: 'Active',
-        targetConversions: 12,
+        targetConversions: '',
         enableLogin: true,
         loginEmail: '',
         password: '',
@@ -533,7 +575,7 @@ export function CounsellorFormDialog({
       phone: values.phone.trim(),
       specialization: values.specialization.trim(),
       status: values.status,
-      targetConversions: values.targetConversions,
+      targetConversions: Number(values.targetConversions),
       enableLogin: values.enableLogin,
       loginEmail: values.enableLogin ? resolvedLoginEmail : undefined,
       password: trimmedPassword || undefined,
@@ -543,7 +585,7 @@ export function CounsellorFormDialog({
     try {
       if (counsellor) {
         await updateCounsellor(counsellor.id, payload);
-        onSaved(`Updated employee profile for "${values.name}".`);
+        onSaved(`Updated employee profile for "${values.name.trim()}".`);
       } else {
         const created = await addCounsellor(payload);
         onSaved(
@@ -557,6 +599,38 @@ export function CounsellorFormDialog({
       setAccountError(err instanceof Error ? err.message : 'Unable to save employee.');
     }
   };
+
+  const areMandatoryFieldsValid = useMemo(() => {
+    if (!isValidPersonName(watchedName)) return false;
+    const trimmedEmail = normalizeEmail(watchedEmail);
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) return false;
+    if (validateEmployeePhoneNumber(watchedPhone ?? '') !== null) return false;
+    if ((watchedSpec ?? '').trim().length < 2) return false;
+    if (!selectedStatus) return false;
+    const targetTrimmed = (watchedTarget ?? '').trim();
+    const targetNum = Number(targetTrimmed);
+    if (!/^\d+$/.test(targetTrimmed) || targetNum < 1 || targetNum > 200) return false;
+    if (enableLogin) {
+      if (watchedLoginEmail?.trim() && !isValidOptionalEmail(watchedLoginEmail)) return false;
+      const rawPwd = watchedPassword ?? '';
+      const trimmedPwd = rawPwd.trim();
+      if (rawPwd.length > 0 && trimmedPwd.length === 0) return false;
+      if (!counsellor?.account && trimmedPwd.length < 6) return false;
+      if (trimmedPwd.length > 0 && trimmedPwd.length < 6) return false;
+    }
+    return true;
+  }, [
+    watchedName,
+    watchedEmail,
+    watchedPhone,
+    watchedSpec,
+    selectedStatus,
+    watchedTarget,
+    enableLogin,
+    watchedLoginEmail,
+    watchedPassword,
+    counsellor?.account,
+  ]);
 
   const handleViewDuplicateEmployee = (match: DuplicateSummaryEntry) => {
     if (!match.id || !onOpenExistingCounsellor) return;
@@ -575,13 +649,18 @@ export function CounsellorFormDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-[680px] max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[680px] max-h-[90vh] overflow-y-auto"
+      >
         <DialogHeader>
           <DialogTitle>
             {isEditing ? 'Edit Employee Details' : 'Add Employee'}
           </DialogTitle>
           <DialogDescription>
-            Manage employee contact details, service specialization, and individual CRM login credentials.
+            {isEditing
+              ? 'Update employee contact details, service specialization, and login credentials.'
+              : 'Add employee details and assign the appropriate permissions.'}
           </DialogDescription>
         </DialogHeader>
 
@@ -597,7 +676,15 @@ export function CounsellorFormDialog({
           )}
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Full Name" htmlFor="cns-name" required error={errors.name?.message}>
-              <Input id="cns-name" placeholder="Full name" {...register('name')} />
+              <Input
+                id="cns-name"
+                placeholder="Full name"
+                {...register('name', {
+                  onChange: () => {
+                    void trigger('name');
+                  },
+                })}
+              />
             </FormField>
 
             <FormField label="Email" htmlFor="cns-email" required error={errors.email?.message}>
@@ -605,7 +692,11 @@ export function CounsellorFormDialog({
                 id="cns-email"
                 type="email"
                 placeholder="employee@company.com"
-                {...register('email')}
+                {...register('email', {
+                  onChange: () => {
+                    void trigger('email');
+                  },
+                })}
               />
               {effectiveEmailMatch && (
                 <DuplicateContactAlert
@@ -634,9 +725,9 @@ export function CounsellorFormDialog({
               <Input
                     id="cns-phone"
                     type="tel"
-                    inputMode="numeric"
-                    maxLength={10}
-                    placeholder="10-digit phone number (e.g. 9876543210)"
+                    inputMode="tel"
+                    maxLength={16}
+                    placeholder="10-digit mobile (starts with 6–9) or +country code"
                     {...register('phone', {
                       onChange: () => {
                         if (accountError) setAccountError(null);
@@ -699,7 +790,11 @@ export function CounsellorFormDialog({
               <Input
                 id="cns-spec"
                 placeholder="e.g. Canada Express Entry & PNP"
-                {...register('specialization')}
+                {...register('specialization', {
+                  onChange: () => {
+                    void trigger('specialization');
+                  },
+                })}
               />
             </FormField>
 
@@ -714,7 +809,12 @@ export function CounsellorFormDialog({
                 type="number"
                 min={1}
                 max={200}
-                {...register('targetConversions', { valueAsNumber: true })}
+                placeholder="e.g. 12"
+                {...register('targetConversions', {
+                  onChange: () => {
+                    void trigger('targetConversions');
+                  },
+                })}
               />
             </FormField>
           </div>
@@ -777,6 +877,7 @@ export function CounsellorFormDialog({
                   label={counsellor?.account ? 'Reset Password (Optional)' : 'Password'}
                   htmlFor="cns-login-pass"
                   required={!counsellor?.account}
+                  error={errors.password?.message}
                 >
                   <PasswordInput
                     key={open ? (counsellor?.id ?? 'new') : 'closed'}
@@ -788,6 +889,7 @@ export function CounsellorFormDialog({
                     {...register('password', {
                       onChange: () => {
                         if (accountError) setAccountError(null);
+                        void trigger('password');
                       },
                     })}
                   />
@@ -854,7 +956,12 @@ export function CounsellorFormDialog({
             </Button>
             <Button
               type="submit"
-              disabled={isSubmitting || isDuplicateCollision || isCheckingDuplicates}
+              disabled={
+                isSubmitting ||
+                isDuplicateCollision ||
+                isCheckingDuplicates ||
+                !areMandatoryFieldsValid
+              }
             >
               {isCheckingDuplicates
                 ? 'Checking...'

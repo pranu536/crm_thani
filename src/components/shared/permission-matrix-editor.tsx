@@ -334,7 +334,7 @@ export function PermissionMatrixEditor({
               )}
             </div>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Allows this employee to view, create, edit, and monitor all CRM leads, manage lead follow-ups and pipeline stages, and assign or reassign leads to any active employee. When disabled, they only access their own assigned leads.
+              Allow this employee to view and manage assigned leads and employee records.
             </p>
           </div>
 

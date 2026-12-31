@@ -6,9 +6,9 @@ import {
   PHONE_VALIDATION_MESSAGE,
   isValidOptionalEmail,
   isValidPersonName,
-  isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
+  validateEmployeePhoneNumber,
 } from '@/lib/followup-analytics';
 import { getInitials } from '@/lib/utils';
 
@@ -26,13 +26,18 @@ const createCounsellorSchema = z.object({
     .min(2, 'Employee name is required')
     .refine(
       isValidPersonName,
-      'Employee name may contain only letters, spaces, hyphens, apostrophes, and periods'
+      'Employee name may contain only letters, spaces, hyphens, and apostrophes'
     ),
   email: z.string().trim().email('Enter a valid email address'),
   phone: z
     .string()
     .min(1, PHONE_VALIDATION_MESSAGE)
-    .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
+    .superRefine((val, ctx) => {
+      const err = validateEmployeePhoneNumber(val);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    }),
   specialization: z.string().trim().min(2, 'Specialization is required'),
   status: z.enum(['Active', 'On Leave', 'Inactive']),
   targetConversions: z.number().int().min(1).max(500),
@@ -48,11 +53,24 @@ const createCounsellorSchema = z.object({
 
 const updateCounsellorSchema = z.object({
   id: z.string().uuid(),
-  name: z.string().trim().min(2).optional(),
+  name: z
+    .string()
+    .trim()
+    .min(2)
+    .refine(
+      isValidPersonName,
+      'Employee name may contain only letters, spaces, hyphens, and apostrophes'
+    )
+    .optional(),
   email: z.string().trim().email('Enter a valid email address').optional(),
   phone: z
     .string()
-    .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE)
+    .superRefine((val, ctx) => {
+      const err = validateEmployeePhoneNumber(val);
+      if (err) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+      }
+    })
     .optional(),
   specialization: z.string().trim().min(2).optional(),
   status: z.enum(['Active', 'On Leave', 'Inactive']).optional(),
@@ -120,6 +138,12 @@ export async function POST(request: Request) {
     }
 
     const v = parsed.data;
+    if (v.password !== undefined && v.password.length > 0 && v.password.trim().length === 0) {
+      return NextResponse.json(
+        { error: 'Password cannot contain only spaces.' },
+        { status: 400 }
+      );
+    }
     const resolvedLoginEmail = normalizeEmail(v.loginEmail?.trim() || v.email);
     const password = v.password?.trim() ?? '';
     const accountActive = v.enableLogin && v.status !== 'Inactive';
@@ -253,6 +277,12 @@ export async function PATCH(request: Request) {
     }
 
     const v = parsed.data;
+    if (v.password !== undefined && v.password.length > 0 && v.password.trim().length === 0) {
+      return NextResponse.json(
+        { error: 'Password cannot contain only spaces.' },
+        { status: 400 }
+      );
+    }
     const { data: existing, error: fetchErr } = await auth.supabase
       .from('counsellors')
       .select('*')
@@ -263,11 +293,11 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Employee not found.' }, { status: 404 });
     }
 
-    if (v.name !== undefined && v.name.trim() !== existing.name.trim() && !isValidPersonName(v.name)) {
+    if (v.name !== undefined && !isValidPersonName(v.name)) {
       return NextResponse.json(
         {
           error:
-            'Employee name may contain only letters, spaces, hyphens, apostrophes, and periods.',
+            'Employee name may contain only letters, spaces, hyphens, and apostrophes.',
         },
         { status: 400 }
       );

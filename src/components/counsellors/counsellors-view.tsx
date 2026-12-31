@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import {
   ArrowRightLeft,
   CheckCircle2,
@@ -15,7 +16,6 @@ import {
   Search,
   ShieldCheck,
   ShieldOff,
-  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -54,12 +54,13 @@ import {
 type EmployeesViewMode = 'list' | 'grid';
 
 export function CounsellorsView() {
+  const pathname = usePathname();
+  const prevPathnameRef = useRef(pathname);
   const {
     counsellors,
     leads,
     customers,
     permissions,
-    deleteCounsellor,
     deactivateCounsellorAccess,
     reactivateCounsellorAccess,
   } = useCRM();
@@ -78,8 +79,21 @@ export function CounsellorsView() {
   const [togglingAccessCounsellor, setTogglingAccessCounsellor] = useState<Counsellor | null>(
     null
   );
-  const [deletingCounsellor, setDeletingCounsellor] = useState<Counsellor | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      prevPathnameRef.current = pathname;
+      const t = window.setTimeout(() => {
+        setSearch('');
+        setDepartmentFilter('ALL');
+        setRoleFilter('ALL');
+        setStatusFilter('ALL');
+        setNotice(null);
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+  }, [pathname]);
 
   const departmentOptions = useMemo(() => {
     const set = new Set<string>();
@@ -144,8 +158,6 @@ export function CounsellorsView() {
     permissions.canManageCounsellors || permissions.canCreate('employees');
   const canEditEmployees =
     permissions.canManageCounsellors || permissions.canEdit('employees');
-  const canDeleteEmployees =
-    permissions.canManageCounsellors || permissions.canDelete('employees');
 
   return (
     <div className="space-y-5">
@@ -340,7 +352,6 @@ export function CounsellorsView() {
           onAssignLead={(c) => setAssigningCounsellor(c)}
           onReassignCaseload={(c) => setReassigningCounsellor(c)}
           onToggleAccess={(c) => setTogglingAccessCounsellor(c)}
-          onDelete={(c) => setDeletingCounsellor(c)}
         />
       ) : enrichedCounsellors.length === 0 ? (
         <EmptyState
@@ -542,18 +553,6 @@ export function CounsellorsView() {
                       </Button>
                     </>
                   )}
-                  {canDeleteEmployees && (
-                    <Button
-                      type="button"
-                      size="icon"
-                      variant="ghost"
-                      aria-label={`Delete ${c.name}`}
-                      className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                      onClick={() => setDeletingCounsellor(c)}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  )}
                 </div>
               </CardContent>
             </Card>
@@ -575,12 +574,6 @@ export function CounsellorsView() {
         onOpenChange={(open) => {
           if (!open) setViewingCounsellor(null);
         }}
-        onEdit={(c) => {
-          setEditingCounsellor(c);
-          setFormOpen(true);
-        }}
-        onAssignLead={(c) => setAssigningCounsellor(c)}
-        onReassignCaseload={(c) => setReassigningCounsellor(c)}
       />
 
       <AssignLeadDialog
@@ -608,58 +601,33 @@ export function CounsellorsView() {
         }}
         title={
           togglingAccessCounsellor?.status === 'Inactive'
-            ? 'Reactivate Employee Access'
-            : 'Deactivate Employee Access'
+            ? 'Activate Employee?'
+            : 'Deactivate Employee?'
         }
         description={
-          togglingAccessCounsellor
-            ? togglingAccessCounsellor.status === 'Inactive'
-              ? `Restore Active status and CRM portal login access for "${togglingAccessCounsellor.name}"?`
-              : `Deactivate "${togglingAccessCounsellor.name}"? Their login account will be blocked immediately while preserving historical leads, clients, and assignment history.`
-            : ''
-        }
-        confirmLabel={
           togglingAccessCounsellor?.status === 'Inactive'
-            ? 'Reactivate Access'
-            : 'Deactivate Access'
+            ? 'Are you sure you want to activate this employee?'
+            : 'Are you sure you want to deactivate this employee?'
+        }
+        cancelLabel="Cancel"
+        confirmLabel={
+          togglingAccessCounsellor?.status === 'Inactive' ? 'Activate' : 'Deactivate'
+        }
+        variant={
+          togglingAccessCounsellor?.status === 'Inactive' ? 'default' : 'destructive'
         }
         onConfirm={async () => {
           if (!togglingAccessCounsellor) return;
           try {
             if (togglingAccessCounsellor.status === 'Inactive') {
               await reactivateCounsellorAccess(togglingAccessCounsellor.id);
-              setNotice(`Reactivated access for "${togglingAccessCounsellor.name}".`);
+              setNotice(`Activated employee "${togglingAccessCounsellor.name}".`);
             } else {
               await deactivateCounsellorAccess(togglingAccessCounsellor.id);
-              setNotice(
-                `Deactivated access for "${togglingAccessCounsellor.name}". You can reassign their caseload anytime.`
-              );
+              setNotice(`Deactivated employee "${togglingAccessCounsellor.name}".`);
             }
           } catch (err) {
             setNotice(err instanceof Error ? err.message : 'Unable to update employee access.');
-          }
-        }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deletingCounsellor)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingCounsellor(null);
-        }}
-        title="Delete Employee"
-        description={
-          deletingCounsellor
-            ? `Are you sure you want to remove "${deletingCounsellor.name}"? Assigned leads and clients will become unassigned.`
-            : ''
-        }
-        confirmLabel="Delete Employee"
-        onConfirm={async () => {
-          if (!deletingCounsellor) return;
-          try {
-            await deleteCounsellor(deletingCounsellor.id);
-            setNotice(`Removed employee "${deletingCounsellor.name}".`);
-          } catch (err) {
-            setNotice(err instanceof Error ? err.message : 'Unable to delete employee.');
           }
         }}
       />

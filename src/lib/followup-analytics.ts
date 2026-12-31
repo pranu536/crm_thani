@@ -85,7 +85,7 @@ export interface EmployeeDailyReportRow {
 export function isValidPersonName(name?: string): boolean {
   const trimmed = (name ?? '').trim();
   if (trimmed.length < 2) return false;
-  return /^[\p{L}]+(?:[\s.'’-]+[\p{L}]+)*\.?$/u.test(trimmed);
+  return /^[\p{L}]+(?:[\s'’-]+[\p{L}]+)*$/u.test(trimmed);
 }
 
 export function isValidOptionalCity(city?: string): boolean {
@@ -100,7 +100,46 @@ export function isValidOptionalNationality(val?: string): boolean {
   if (val === undefined || val === '') return true;
   const trimmed = val.trim();
   if (trimmed.length < 2) return false;
-  return /^[\p{L}]+(?:[\s.'’-]+[\p{L}]+)*$/u.test(trimmed);
+  return /^[\p{L}]+(?:[\s'’-]+[\p{L}]+)*$/u.test(trimmed);
+}
+
+export function isValidDateOfBirth(dateStr?: string, now: Date = new Date()): boolean {
+  const trimmed = (dateStr ?? '').trim();
+  if (!trimmed) return true;
+  if (!isValidDateString(trimmed)) return false;
+  const year = Number(trimmed.slice(0, 4));
+  if (year < 1900 || year > now.getFullYear()) return false;
+  return trimmed <= toLocalDateISO(now);
+}
+
+export function validateClientPassport(
+  passport?: string,
+  nationality?: string,
+  options?: { existingMaskedPassport?: string }
+): string | null {
+  if (passport === undefined || passport === '') return null;
+  if (passport.trim().length === 0) {
+    return 'Passport number cannot contain only spaces.';
+  }
+  const trimmed = passport.trim();
+  if (
+    options?.existingMaskedPassport &&
+    trimmed === options.existingMaskedPassport.trim() &&
+    /^\*{4}[A-Za-z0-9]{1,8}$/.test(trimmed)
+  ) {
+    return null;
+  }
+  const nat = (nationality ?? '').trim().toLowerCase();
+  if (nat === 'india' || nat === 'indian') {
+    if (!/^[A-Z]\d{7}$/.test(trimmed)) {
+      return 'Indian passport must be 1 uppercase letter followed by 7 digits (e.g. A1234567).';
+    }
+    return null;
+  }
+  if (!/^[A-Za-z0-9-]{5,15}$/.test(trimmed)) {
+    return 'Passport number must be 5–15 letters or digits without invalid special characters.';
+  }
+  return null;
 }
 
 export function isValidOptionalAge(val?: string): boolean {
@@ -113,10 +152,7 @@ export function isValidOptionalAge(val?: string): boolean {
 }
 
 export function isValidOptionalPassport(val?: string): boolean {
-  if (val === undefined || val === '') return true;
-  const trimmed = val.trim();
-  if (trimmed.length < 4 || trimmed.length > 20) return false;
-  return /^(?:\*{4}[A-Za-z0-9]{1,8}|[A-Za-z0-9][A-Za-z0-9-]{3,19})$/.test(trimmed);
+  return validateClientPassport(val) === null;
 }
 
 export function isValidOptionalTextNoWhitespaceOnly(val?: string): boolean {
@@ -283,12 +319,64 @@ export function normalizePhoneNumber(phone: string): string {
 }
 
 export const PHONE_VALIDATION_MESSAGE = 'Phone number must contain exactly 10 digits.';
+export const CLIENT_PHONE_VALIDATION_MESSAGE =
+  'Enter a valid phone number (7–15 digits; optional leading +, digits, spaces, hyphens, and brackets only).';
+export const EMPLOYEE_PHONE_START_MESSAGE =
+  'Phone number must start with 6, 7, 8, or 9.';
 
 export function isValidPhoneNumber(phone: string): boolean {
   if (typeof phone !== 'string') return false;
   if (!/^\d{10}$/.test(phone)) return false;
   if (/^0{10}$/.test(phone)) return false;
   return true;
+}
+
+export function isValidClientPhoneNumber(phone: string): boolean {
+  if (typeof phone !== 'string') return false;
+  const trimmed = phone.trim();
+  if (!trimmed) return false;
+  if (!/^(?:\+\s*)?[\d\s().-]+$/.test(trimmed)) return false;
+  const rawDigits = trimmed.replace(/\D/g, '');
+  if (rawDigits.length < 7 || rawDigits.length > 15) return false;
+  if (/^0+$/.test(rawDigits)) return false;
+  const normDigits = normalizePhoneNumber(trimmed);
+  if (normDigits.length < 7 || normDigits.length > 15) return false;
+  return true;
+}
+
+export function validateEmployeePhoneNumber(phone: string): string | null {
+  if (typeof phone !== 'string' || !phone.trim()) {
+    return PHONE_VALIDATION_MESSAGE;
+  }
+  const raw = phone;
+  if (raw.trim().startsWith('+')) {
+    const trimmed = raw.trim();
+    if (!/^\+\s*[\d\s().-]+$/.test(trimmed)) {
+      return PHONE_VALIDATION_MESSAGE;
+    }
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length < 7 || digits.length > 15 || /^0+$/.test(digits)) {
+      return 'Enter a valid international phone number (7–15 digits).';
+    }
+    if (digits.startsWith('91') && digits.length >= 12) {
+      const sub = digits.slice(2).replace(/^0+/, '');
+      if (sub.length !== 10) return PHONE_VALIDATION_MESSAGE;
+      if (!/^[6-9]\d{9}$/.test(sub)) return EMPLOYEE_PHONE_START_MESSAGE;
+    }
+    return null;
+  }
+
+  if (!/^\d{10}$/.test(raw)) {
+    return PHONE_VALIDATION_MESSAGE;
+  }
+  if (!/^[6-9]\d{9}$/.test(raw)) {
+    return EMPLOYEE_PHONE_START_MESSAGE;
+  }
+  return null;
+}
+
+export function isValidEmployeePhoneNumber(phone: string): boolean {
+  return validateEmployeePhoneNumber(phone) === null;
 }
 
 export interface ContactDuplicateMatch {

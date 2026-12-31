@@ -51,14 +51,17 @@ import {
   formatContactDuplicateError,
 } from '@/lib/contact-duplicate-rpc';
 import {
+  CLIENT_PHONE_VALIDATION_MESSAGE,
   PHONE_VALIDATION_MESSAGE,
   findCrossEntityContactDuplicates,
   findDuplicateCounsellor,
   findDuplicateFollowUpActivity,
+  isValidClientPhoneNumber,
   isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
   toLocalDateISO,
+  validateEmployeePhoneNumber,
 } from '@/lib/followup-analytics';
 import {
   DEFAULT_DOCUMENT_CHECKLIST_TEMPLATES,
@@ -1414,8 +1417,8 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     input: Omit<Customer, 'id' | 'customerCode' | 'joinedDate'> & { customerCode?: string }
   ): Promise<Customer> => {
     setDbError(null);
-    if (!isValidPhoneNumber(input.phone)) {
-      throw new Error(PHONE_VALIDATION_MESSAGE);
+    if (!isValidClientPhoneNumber(input.phone)) {
+      throw new Error(CLIENT_PHONE_VALIDATION_MESSAGE);
     }
     const localDuplicate = findCrossEntityContactDuplicates(
       { email: input.email, phone: input.phone },
@@ -1498,8 +1501,8 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const target = customers.find((c) => c.id === id);
     if (!target) return;
 
-    if (input.phone !== undefined && !isValidPhoneNumber(input.phone)) {
-      throw new Error(PHONE_VALIDATION_MESSAGE);
+    if (input.phone !== undefined && !isValidClientPhoneNumber(input.phone)) {
+      throw new Error(CLIENT_PHONE_VALIDATION_MESSAGE);
     }
 
     const checkPhone =
@@ -1634,8 +1637,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
 
   const addCounsellor = async (input: CounsellorMutationInput): Promise<Counsellor> => {
     setDbError(null);
-    if (!isValidPhoneNumber(input.phone)) {
-      throw new Error(PHONE_VALIDATION_MESSAGE);
+    const empPhoneErr = validateEmployeePhoneNumber(input.phone);
+    if (empPhoneErr) {
+      throw new Error(empPhoneErr);
     }
     const existingDup = findDuplicateCounsellor(
       {
@@ -1692,8 +1696,9 @@ export function CRMProvider({ children }: { children: React.ReactNode }) {
     const target = counsellors.find((c) => c.id === id);
     if (target) {
       if (input.phone !== undefined) {
-        if (!isValidPhoneNumber(input.phone)) {
-          throw new Error(PHONE_VALIDATION_MESSAGE);
+        const empPhoneErr = validateEmployeePhoneNumber(input.phone);
+        if (empPhoneErr) {
+          throw new Error(empPhoneErr);
         }
         if (normalizePhoneNumber(input.phone) !== normalizePhoneNumber(target.phone)) {
           const dup = findDuplicateCounsellor({ phone: input.phone }, counsellors, id);

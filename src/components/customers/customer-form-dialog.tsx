@@ -21,20 +21,20 @@ import {
   VISA_TYPES,
 } from '@/lib/constants';
 import {
-  PHONE_VALIDATION_MESSAGE,
+  CLIENT_PHONE_VALIDATION_MESSAGE,
   findCrossEntityContactDuplicates,
-  isTodayOrPastDate,
-  isValidDateString,
+  isValidClientPhoneNumber,
+  isValidDateOfBirth,
   isValidOptionalAge,
   isValidOptionalCity,
   isValidOptionalEmail,
   isValidOptionalNationality,
-  isValidOptionalPassport,
   isValidOptionalTextNoWhitespaceOnly,
   isValidPersonName,
-  isValidPhoneNumber,
   normalizeEmail,
   normalizePhoneNumber,
+  toLocalDateISO,
+  validateClientPassport,
 } from '@/lib/followup-analytics';
 import {
   checkRemoteContactDuplicate,
@@ -72,7 +72,6 @@ import { CountrySelect } from '@/components/shared/country-select';
 import { ServiceSpecificSection } from '@/components/shared/service-specific-fields';
 
 function buildCustomerSchema(existingCustomer?: Customer | null) {
-  const isEditing = Boolean(existingCustomer);
   return z
     .object({
       customerCode: z.string().trim().optional(),
@@ -84,8 +83,9 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
         .optional(),
       phone: z
         .string()
-        .min(1, PHONE_VALIDATION_MESSAGE)
-        .refine(isValidPhoneNumber, PHONE_VALIDATION_MESSAGE),
+        .trim()
+        .min(1, 'Phone number is required')
+        .refine(isValidClientPhoneNumber, CLIENT_PHONE_VALIDATION_MESSAGE),
       dateOfBirth: z.string().optional(),
       age: z.string().optional(),
       experienceLevel: z.string().optional(),
@@ -110,19 +110,15 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
       notes: z.string().optional(),
     })
     .superRefine((data, ctx) => {
-      const fullNameChanged =
-        !isEditing || data.fullName.trim() !== (existingCustomer?.fullName ?? '').trim();
-      if (fullNameChanged && !isValidPersonName(data.fullName)) {
+      if (!isValidPersonName(data.fullName)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message:
-            'Full name may contain only letters, spaces, hyphens (-), apostrophes (\'), and periods.',
+            'Full name may contain only letters, spaces, hyphens (-), and apostrophes (\').',
           path: ['fullName'],
         });
       }
 
-      const cityChanged =
-        !isEditing || (data.currentCity ?? '') !== (existingCustomer?.currentCity ?? '');
       if (data.currentCity !== undefined && data.currentCity !== '') {
         if (data.currentCity.trim().length === 0) {
           ctx.addIssue({
@@ -130,7 +126,7 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
             message: 'Current city cannot contain only spaces.',
             path: ['currentCity'],
           });
-        } else if (cityChanged && !isValidOptionalCity(data.currentCity)) {
+        } else if (!isValidOptionalCity(data.currentCity)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message:
@@ -140,8 +136,6 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
         }
       }
 
-      const natChanged =
-        !isEditing || (data.nationality ?? '') !== (existingCustomer?.nationality ?? '');
       if (data.nationality !== undefined && data.nationality !== '') {
         if (data.nationality.trim().length === 0) {
           ctx.addIssue({
@@ -149,7 +143,7 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
             message: 'Nationality cannot contain only spaces.',
             path: ['nationality'],
           });
-        } else if (natChanged && !isValidOptionalNationality(data.nationality)) {
+        } else if (!isValidOptionalNationality(data.nationality)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
             message: 'Enter a valid nationality without numbers or invalid characters.',
@@ -159,27 +153,16 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
       }
 
       if (data.dateOfBirth?.trim()) {
-        if (!isValidDateString(data.dateOfBirth.trim())) {
+        if (!isValidDateOfBirth(data.dateOfBirth.trim())) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            message: 'Enter a valid date of birth.',
-            path: ['dateOfBirth'],
-          });
-        } else if (!isTodayOrPastDate(data.dateOfBirth.trim())) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: 'Date of birth cannot be in the future.',
+            message: 'Enter a valid date of birth from 1900 up to today.',
             path: ['dateOfBirth'],
           });
         }
       }
 
-      if (
-        !isValidOptionalAge(data.age) &&
-        (!isEditing ||
-          (data.age ?? '') !==
-            (existingCustomer?.age !== undefined ? String(existingCustomer.age) : ''))
-      ) {
+      if (!isValidOptionalAge(data.age)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: 'Age must be a whole number between 16 and 100.',
@@ -187,24 +170,15 @@ function buildCustomerSchema(existingCustomer?: Customer | null) {
         });
       }
 
-      if (data.passportNumber !== undefined && data.passportNumber !== '') {
-        if (data.passportNumber.trim().length === 0) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: 'Passport number cannot contain only spaces.',
-            path: ['passportNumber'],
-          });
-        } else if (
-          (!isEditing ||
-            data.passportNumber.trim() !== (existingCustomer?.passportNumber ?? '').trim()) &&
-          !isValidOptionalPassport(data.passportNumber)
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: 'Passport number must be 4–20 letters/digits (hyphens allowed).',
-            path: ['passportNumber'],
-          });
-        }
+      const passportError = validateClientPassport(data.passportNumber, data.nationality, {
+        existingMaskedPassport: existingCustomer?.passportNumber,
+      });
+      if (passportError) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: passportError,
+          path: ['passportNumber'],
+        });
       }
 
       if (!isValidOptionalTextNoWhitespaceOnly(data.notes)) {
@@ -274,6 +248,7 @@ export function CustomerFormDialog({
   }, [settings.serviceCatalog]);
 
   const isClient = useIsClient();
+  const todayISO = isClient ? toLocalDateISO(new Date()) : undefined;
   const nextClientCodePreview = useMemo(() => {
     if (!isClient) return '';
     const year = new Date().getFullYear();
@@ -299,6 +274,7 @@ export function CustomerFormDialog({
     setError,
     clearErrors,
     trigger,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm<CustomerFormValues>({
     resolver: zodResolver(customerSchema),
@@ -659,14 +635,17 @@ export function CustomerFormDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[700px] max-h-[90vh] overflow-y-auto"
+      >
         <DialogHeader>
           <DialogTitle>
             {isEditing ? 'Edit Client Profile' : 'Add Client'}
           </DialogTitle>
           <DialogDescription>
             {isEditing
-              ? 'Update client profile details, passport masking, and service pathway settings.'
+              ? "Update the client's details below."
               : "Enter the client's details below to create a new client record."}
           </DialogDescription>
         </DialogHeader>
@@ -700,7 +679,15 @@ export function CustomerFormDialog({
             </FormField>
 
             <FormField label="Full Name" htmlFor="cust-name" required error={errors.fullName?.message}>
-              <Input id="cust-name" placeholder="Full name" {...register('fullName')} />
+              <Input
+                id="cust-name"
+                placeholder="Full name"
+                {...register('fullName', {
+                  onChange: () => {
+                    void trigger('fullName');
+                  },
+                })}
+              />
             </FormField>
 
             <FormField label="Email" htmlFor="cust-email" error={errors.email?.message}>
@@ -708,7 +695,11 @@ export function CustomerFormDialog({
                 id="cust-email"
                 type="email"
                 placeholder="client@company.com"
-                {...register('email')}
+                {...register('email', {
+                  onChange: () => {
+                    void trigger('email');
+                  },
+                })}
               />
               {effectiveEmailAlert && (
                 <DuplicateContactAlert
@@ -742,9 +733,9 @@ export function CustomerFormDialog({
               <Input
                 id="cust-phone"
                 type="tel"
-                inputMode="numeric"
-                maxLength={10}
-                placeholder="10-digit phone number (e.g. 9876543210)"
+                inputMode="tel"
+                maxLength={24}
+                placeholder="e.g. +91 98765 43210"
                 {...register('phone', {
                   onChange: () => {
                     void trigger('phone');
@@ -784,7 +775,17 @@ export function CustomerFormDialog({
               htmlFor="cust-dob"
               error={errors.dateOfBirth?.message}
             >
-              <Input id="cust-dob" type="date" {...register('dateOfBirth')} />
+              <Input
+                id="cust-dob"
+                type="date"
+                min="1900-01-01"
+                max={todayISO}
+                {...register('dateOfBirth', {
+                  onChange: () => {
+                    void trigger('dateOfBirth');
+                  },
+                })}
+              />
             </FormField>
 
             <FormField
@@ -792,7 +793,18 @@ export function CustomerFormDialog({
               htmlFor="cust-nationality"
               error={errors.nationality?.message}
             >
-              <Input id="cust-nationality" placeholder="Nationality" {...register('nationality')} />
+              <Input
+                id="cust-nationality"
+                placeholder="e.g. Indian"
+                {...register('nationality', {
+                  onChange: () => {
+                    void trigger('nationality');
+                    if (getValues('passportNumber')?.trim()) {
+                      void trigger('passportNumber');
+                    }
+                  },
+                })}
+              />
             </FormField>
 
             <FormField
@@ -802,8 +814,12 @@ export function CustomerFormDialog({
             >
               <Input
                 id="cust-passport"
-                placeholder="Last 4 digits or passport number"
-                {...register('passportNumber')}
+                placeholder="e.g. A1234567 (India) or passport number"
+                {...register('passportNumber', {
+                  onChange: () => {
+                    void trigger('passportNumber');
+                  },
+                })}
               />
             </FormField>
 
@@ -812,7 +828,15 @@ export function CustomerFormDialog({
               htmlFor="cust-current-city"
               error={errors.currentCity?.message}
             >
-              <Input id="cust-current-city" placeholder="Current city" {...register('currentCity')} />
+              <Input
+                id="cust-current-city"
+                placeholder="Current city"
+                {...register('currentCity', {
+                  onChange: () => {
+                    void trigger('currentCity');
+                  },
+                })}
+              />
             </FormField>
 
             <FormField

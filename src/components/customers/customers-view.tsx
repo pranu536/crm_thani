@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   Clock,
@@ -13,7 +13,6 @@ import {
   Phone,
   Plus,
   Search,
-  Trash2,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -44,7 +43,6 @@ import {
 } from '@/components/ui/table';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { EmptyState } from '@/components/shared/empty-state';
-import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { Pagination } from '@/components/shared/pagination';
 import { NoticeBanner } from '@/components/shared/notice-banner';
 import { CustomerFormDialog } from '@/components/customers/customer-form-dialog';
@@ -54,9 +52,11 @@ import { CountrySelect } from '@/components/shared/country-select';
 const PAGE_SIZE = 6;
 
 export function CustomersView() {
+  const pathname = usePathname();
+  const prevPathnameRef = useRef(pathname);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { customers, counsellors, leads, /* quotations, */ permissions, deleteCustomer, getCounsellorName } =
+  const { customers, counsellors, leads, /* quotations, */ permissions, getCounsellorName } =
     useCRM();
 
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
@@ -69,8 +69,22 @@ export function CustomersView() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null);
-  const [deletingCustomer, setDeletingCustomer] = useState<Customer | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (prevPathnameRef.current !== pathname) {
+      prevPathnameRef.current = pathname;
+      const t = window.setTimeout(() => {
+        setSearch('');
+        setStatusFilter('ALL');
+        setDestinationFilter('ALL');
+        setCounsellorFilter('ALL');
+        setPage(1);
+        setNotice(null);
+      }, 0);
+      return () => window.clearTimeout(t);
+    }
+  }, [pathname]);
 
   const clientIdParam = searchParams.get('clientId');
   const effectiveViewingCustomer =
@@ -427,18 +441,6 @@ export function CustomersView() {
                                 <Pencil className="h-4 w-4" />
                               </Button>
                             )}
-                            {permissions.canDelete('clients') && (
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
-                                aria-label={`Delete ${customer.fullName}`}
-                                className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                                onClick={() => setDeletingCustomer(customer)}
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            )}
                           </div>
                         </div>
                       </div>
@@ -449,111 +451,85 @@ export function CustomersView() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Client ID</TableHead>
-                    <TableHead>Client</TableHead>
-                    <TableHead>Passport</TableHead>
-                    <TableHead>Destination &amp; Visa</TableHead>
-                    <TableHead>Employee</TableHead>
-                    {/* <TableHead>Quotes</TableHead> */}
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
+                    <TableHead className="px-3 py-2">Client ID</TableHead>
+                    <TableHead className="px-3 py-2">Client</TableHead>
+                    <TableHead className="px-3 py-2">Contact</TableHead>
+                    <TableHead className="px-3 py-2">Destination &amp; Visa</TableHead>
+                    <TableHead className="px-3 py-2">Passport</TableHead>
+                    <TableHead className="px-3 py-2">Employee</TableHead>
+                    <TableHead className="px-3 py-2">Status</TableHead>
+                    <TableHead className="px-3 py-2 text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {paginatedCustomers.map((customer) => {
-                    // Quotations temporarily disabled
-                    // const quoteCount = quotations.filter(
-                    //   (q) =>
-                    //     (q.subjectType === 'Customer' && q.subjectId === customer.id) ||
-                    //     (customer.sourceLeadId &&
-                    //       q.subjectType === 'Lead' &&
-                    //       q.subjectId === customer.sourceLeadId)
-                    // ).length;
                     return (
                       <TableRow key={customer.id}>
-                        <TableCell className="font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        <TableCell className="px-3 py-2 font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {customer.customerCode}
                         </TableCell>
-                        <TableCell>
-                          <div>
-                            <button
-                              type="button"
-                              onClick={() => setViewingCustomer(customer)}
-                              className="font-medium text-slate-900 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400 text-left cursor-pointer"
-                            >
-                              {customer.fullName}
-                            </button>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {[customer.currentCity || customer.nationality, customer.email]
-                                .filter(Boolean)
-                                .join(' · ') || '—'}
-                            </p>
-                          </div>
+                        <TableCell className="px-3 py-2 max-w-[180px]">
+                          <button
+                            type="button"
+                            onClick={() => setViewingCustomer(customer)}
+                            className="block w-full truncate font-medium text-slate-900 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400 text-left cursor-pointer"
+                          >
+                            {customer.fullName}
+                          </button>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {customer.currentCity || customer.nationality || '—'}
+                          </p>
                         </TableCell>
-                        <TableCell className="font-mono text-xs text-slate-600 dark:text-slate-400">
+                        <TableCell className="px-3 py-2 max-w-[190px]">
+                          <p className="truncate text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {customer.phone}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {customer.email || '—'}
+                          </p>
+                        </TableCell>
+                        <TableCell className="px-3 py-2 max-w-[175px]">
+                          <p className="truncate text-xs font-medium text-slate-800 dark:text-slate-200">
+                            {customer.interestedDestination}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {customer.visaCategory}
+                          </p>
+                        </TableCell>
+                        <TableCell className="px-3 py-2 font-mono text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
                           {customer.passportNumber || '—'}
                         </TableCell>
-                        <TableCell>
-                          <div>
-                            <p className="font-medium text-slate-800 dark:text-slate-200">
-                              {customer.interestedDestination}
-                            </p>
-                            <p className="text-xs text-slate-500 dark:text-slate-400">
-                              {customer.visaCategory}
-                            </p>
-                            {customer.journeyStep && (
-                              <p className="text-[11px] text-blue-600 dark:text-blue-400 mt-0.5">
-                                {customer.journeyStep}
-                              </p>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-xs text-slate-700 dark:text-slate-300">
+                        <TableCell className="px-3 py-2 max-w-[130px] truncate text-xs text-slate-700 dark:text-slate-300">
                           {getCounsellorName(customer.assignedCounsellorId)}
                         </TableCell>
-                        {/* Quotations temporarily disabled
-                        <TableCell className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          {quoteCount}
-                        </TableCell>
-                        */}
-                        <TableCell>
+                        <TableCell className="px-3 py-2 whitespace-nowrap">
                           <StatusBadge status={customer.status} />
                         </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1">
+                        <TableCell className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-0.5">
                             <Button
                               type="button"
                               size="icon"
                               variant="ghost"
+                              className="h-7 w-7"
                               aria-label={`View ${customer.fullName}`}
                               onClick={() => setViewingCustomer(customer)}
                             >
-                              <Eye className="h-4 w-4" />
+                              <Eye className="h-3.5 w-3.5" />
                             </Button>
                             {permissions.canEdit('clients') && (
                               <Button
                                 type="button"
                                 size="icon"
                                 variant="ghost"
+                                className="h-7 w-7"
                                 aria-label={`Edit ${customer.fullName}`}
                                 onClick={() => {
                                   setEditingCustomer(customer);
                                   setFormOpen(true);
                                 }}
                               >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                            )}
-                            {permissions.canDelete('clients') && (
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="ghost"
-                                aria-label={`Delete ${customer.fullName}`}
-                                className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                                onClick={() => setDeletingCustomer(customer)}
-                              >
-                                <Trash2 className="h-4 w-4" />
+                                <Pencil className="h-3.5 w-3.5" />
                               </Button>
                             )}
                           </div>
@@ -596,30 +572,6 @@ export function CustomersView() {
         onEdit={(customer) => {
           setEditingCustomer(customer);
           setFormOpen(true);
-        }}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deletingCustomer)}
-        onOpenChange={(open) => {
-          if (!open) setDeletingCustomer(null);
-        }}
-        title="Delete Client"
-        description={
-          deletingCustomer
-            ? `Are you sure you want to delete client "${deletingCustomer.fullName}" (${deletingCustomer.customerCode})?`
-            : ''
-        }
-        confirmLabel="Delete Client"
-        onConfirm={async () => {
-          if (deletingCustomer) {
-            try {
-              await deleteCustomer(deletingCustomer.id);
-              setNotice(`Deleted client "${deletingCustomer.fullName}".`);
-            } catch (err) {
-              setNotice(err instanceof Error ? err.message : 'Failed to delete client.');
-            }
-          }
         }}
       />
     </div>

@@ -156,13 +156,16 @@ export function CustomerProfileDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-[920px] max-h-[90vh] overflow-y-auto overflow-x-hidden">
+      <DialogContent
+        preventOutsideClose
+        className="sm:max-w-[920px] max-h-[90vh] overflow-y-auto overflow-x-hidden"
+      >
         <DialogHeader className="pr-8">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 <DialogTitle className="text-xl">{customer.fullName}</DialogTitle>
-                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600">
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                   {customer.customerCode}
                 </span>
               </div>
@@ -171,7 +174,7 @@ export function CustomerProfileDialog({
                 {customer.interestedDestination} · {customer.visaCategory} · Assigned to{' '}
                 {getCounsellorName(customer.assignedCounsellorId)}
                 {customer.sourceLeadId
-                  ? ` · Converted from Lead (${sourceLead?.source ?? customer.sourceLeadId})`
+                  ? ` · Converted from Lead${sourceLead?.source ? ` (${sourceLead.source})` : ''}`
                   : ''}
               </DialogDescription>
             </div>
@@ -307,39 +310,54 @@ export function CustomerProfileDialog({
             />
           </TabsContent>
 
-          {/* 2. Personal Details */}
+          {/* 2. Client Details */}
           <TabsContent value="personal" className="space-y-4">
             <div className="grid gap-4 sm:grid-cols-2 rounded-lg border border-slate-200 p-4 bg-white dark:border-slate-800 dark:bg-slate-900/70">
               <div className="space-y-2.5 text-sm">
-                <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <Mail className="h-4 w-4 text-slate-400" />
-                  <span className="text-slate-500 dark:text-slate-400">Email:</span>{' '}
-                  {customer.email || '—'}
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Contact &amp; Identity
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <Phone className="h-4 w-4 text-slate-400" />
+                  <Mail className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">Email:</span>{' '}
+                  <span className="truncate">{customer.email || '—'}</span>
+                </p>
+                <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                  <Phone className="h-4 w-4 text-slate-400 shrink-0" />
                   <span className="text-slate-500 dark:text-slate-400">Phone:</span> {customer.phone}
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <CalendarDays className="h-4 w-4 text-slate-400" />
+                  <CalendarDays className="h-4 w-4 text-slate-400 shrink-0" />
                   <span className="text-slate-500 dark:text-slate-400">Date of Birth:</span>{' '}
-                  {formatDate(customer.dateOfBirth)}
+                  {customer.dateOfBirth ? formatDate(customer.dateOfBirth) : '—'}
                 </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <ShieldCheck className="h-4 w-4 text-slate-400" />
-                  <span className="text-slate-500 dark:text-slate-400">Passport (Masked):</span>{' '}
+                  <ShieldCheck className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">Passport:</span>{' '}
                   <span className="font-mono">{customer.passportNumber || '—'}</span>
                 </p>
               </div>
               <div className="space-y-2.5 text-sm text-slate-700 dark:text-slate-200">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Destination &amp; Case
+                </p>
                 <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <Globe className="h-4 w-4 text-slate-400" />
+                  <Globe className="h-4 w-4 text-slate-400 shrink-0" />
                   <span className="text-slate-500 dark:text-slate-400">Nationality:</span>{' '}
                   {customer.nationality || '—'}
                 </p>
                 <p className="text-slate-700 dark:text-slate-200">
                   <span className="text-slate-500 dark:text-slate-400">Current City:</span>{' '}
                   {customer.currentCity || '—'}
+                </p>
+                <p className="text-slate-700 dark:text-slate-200">
+                  <span className="text-slate-500 dark:text-slate-400">Destination &amp; Visa:</span>{' '}
+                  {customer.interestedDestination} — {customer.visaCategory}
+                </p>
+                <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
+                  <UserCheck className="h-4 w-4 text-slate-400 shrink-0" />
+                  <span className="text-slate-500 dark:text-slate-400">Assigned Employee:</span>{' '}
+                  {getCounsellorName(customer.assignedCounsellorId)}
                 </p>
                 {sourceLead?.source === 'Referral' && sourceLead.referralName && (
                   <p className="text-slate-700 dark:text-slate-200">
@@ -353,16 +371,6 @@ export function CustomerProfileDialog({
                     {sourceLead.partnerAgencyName}
                   </p>
                 )}
-                <p className="text-slate-700 dark:text-slate-200">
-                  <span className="text-slate-500 dark:text-slate-400">Service &amp; Visa:</span>{' '}
-                  {customer.serviceCategory ? `${customer.serviceCategory} · ` : ''}
-                  {customer.interestedDestination} — {customer.visaCategory}
-                </p>
-                <p className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
-                  <UserCheck className="h-4 w-4 text-slate-400" />
-                  <span className="text-slate-500 dark:text-slate-400">Employee:</span>{' '}
-                  {getCounsellorName(customer.assignedCounsellorId)}
-                </p>
               </div>
             </div>
             <ServiceDetailsSummary

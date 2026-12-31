@@ -1,18 +1,17 @@
 'use client';
 
-import React from 'react';
-import { ArrowRightLeft, Award, KeyRound, Mail, Pencil, Phone, UserPlus } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Award, KeyRound, Mail, Phone, Search, X } from 'lucide-react';
 import type { Counsellor } from '@/types';
 import { useCRM } from '@/context/crm-context';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { formatDate } from '@/lib/utils';
@@ -21,30 +20,62 @@ interface CounsellorProfileDialogProps {
   counsellor: Counsellor | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onEdit: (counsellor: Counsellor) => void;
-  onAssignLead: (counsellor: Counsellor) => void;
-  onReassignCaseload?: (counsellor: Counsellor) => void;
 }
 
 export function CounsellorProfileDialog({
   counsellor,
   open,
   onOpenChange,
-  onEdit,
-  onAssignLead,
-  onReassignCaseload,
 }: CounsellorProfileDialogProps) {
   const { leads, customers } = useCRM();
+  const [leadSearchState, setLeadSearchState] = useState<{
+    counsellorId: string;
+    query: string;
+  }>({ counsellorId: '', query: '' });
+
+  const leadSearch =
+    counsellor && leadSearchState.counsellorId === counsellor.id
+      ? leadSearchState.query
+      : '';
+
+  const assignedLeads = useMemo(
+    () =>
+      counsellor
+        ? leads.filter((l) => l.assignedCounsellorId === counsellor.id)
+        : [],
+    [leads, counsellor]
+  );
+
+  const filteredAssignedLeads = useMemo(() => {
+    const q = leadSearch.trim().toLowerCase();
+    if (!q) return assignedLeads;
+    return assignedLeads.filter(
+      (l) =>
+        l.fullName.toLowerCase().includes(q) ||
+        l.phone.toLowerCase().includes(q) ||
+        (l.email ?? '').toLowerCase().includes(q) ||
+        l.interestedDestination.toLowerCase().includes(q) ||
+        l.interestedVisaType.toLowerCase().includes(q)
+    );
+  }, [assignedLeads, leadSearch]);
 
   if (!counsellor) return null;
 
-  const assignedLeads = leads.filter((l) => l.assignedCounsellorId === counsellor.id);
   const assignedCustomers = customers.filter(
     (c) => c.assignedCounsellorId === counsellor.id
   );
-  const convertedLeads = assignedLeads.filter(
-    (l) => l.stage === 'Converted' || l.status === 'Converted'
-  ).length;
+  const convertedCustomerLeadIds = new Set(
+    customers.map((c) => c.sourceLeadId).filter((id): id is string => Boolean(id))
+  );
+
+  const isLeadConvertedInDb = (lead: (typeof assignedLeads)[number]) =>
+    Boolean(
+      lead.convertedCustomerId ||
+        convertedCustomerLeadIds.has(lead.id) ||
+        (lead.stage === 'Converted' && lead.status === 'Converted')
+    );
+
+  const convertedLeads = assignedLeads.filter(isLeadConvertedInDb).length;
   const totalManaged = assignedLeads.length + assignedCustomers.length;
   const conversionRate =
     totalManaged > 0
@@ -53,7 +84,7 @@ export function CounsellorProfileDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[660px]">
+      <DialogContent preventOutsideClose className="sm:max-w-[680px] max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <div className="flex flex-wrap items-start justify-between gap-3 pr-6">
             <div className="flex items-center gap-3">
@@ -132,29 +163,70 @@ export function CounsellorProfileDialog({
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Assigned Leads ({assignedLeads.length})
-              </h4>
-              <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
-                {assignedLeads.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 p-2">No leads currently assigned.</p>
-                ) : (
-                  assignedLeads.map((l) => (
-                    <div
-                      key={l.id}
-                      className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60"
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Assigned Leads ({filteredAssignedLeads.length}
+                  {leadSearch.trim() ? ` of ${assignedLeads.length}` : ''})
+                </h4>
+              </div>
+              {assignedLeads.length > 0 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <Input
+                    value={leadSearch}
+                    onChange={(e) =>
+                      setLeadSearchState({
+                        counsellorId: counsellor.id,
+                        query: e.target.value,
+                      })
+                    }
+                    placeholder="Search assigned leads by name or phone..."
+                    aria-label="Search assigned leads"
+                    className="h-8 pl-8 pr-7 text-xs"
+                  />
+                  {leadSearch && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLeadSearchState({ counsellorId: counsellor.id, query: '' })
+                      }
+                      aria-label="Clear assigned leads search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
                     >
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
-                          {l.fullName}
-                        </p>
-                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                          {l.interestedDestination} · {l.interestedVisaType}
-                        </p>
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
+                {filteredAssignedLeads.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 p-2">
+                    {assignedLeads.length === 0
+                      ? 'No leads currently assigned.'
+                      : 'No assigned leads match your search.'}
+                  </p>
+                ) : (
+                  filteredAssignedLeads.map((l) => {
+                    const displayStatus = isLeadConvertedInDb(l)
+                      ? 'Converted'
+                      : l.stage || l.status;
+                    return (
+                      <div
+                        key={l.id}
+                        className="flex items-center justify-between gap-2 rounded-md bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-medium text-slate-900 dark:text-slate-100">
+                            {l.fullName}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {l.phone} · {l.interestedDestination} · {l.interestedVisaType}
+                          </p>
+                        </div>
+                        <StatusBadge status={displayStatus} />
                       </div>
-                      <StatusBadge status={l.status} />
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -163,9 +235,11 @@ export function CounsellorProfileDialog({
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Assigned Clients ({assignedCustomers.length})
               </h4>
-              <div className="max-h-48 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
+              <div className="max-h-56 space-y-2 overflow-y-auto rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
                 {assignedCustomers.length === 0 ? (
-                  <p className="text-xs text-slate-500 dark:text-slate-400 p-2">No clients currently assigned.</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 p-2">
+                    No clients currently assigned.
+                  </p>
                 ) : (
                   assignedCustomers.map((c) => (
                     <div
@@ -188,43 +262,6 @@ export function CounsellorProfileDialog({
             </div>
           </div>
         </div>
-
-        <DialogFooter className="gap-2">
-          {onReassignCaseload && (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                onOpenChange(false);
-                onReassignCaseload(counsellor);
-              }}
-            >
-              <ArrowRightLeft className="h-4 w-4" />
-              Reassign Caseload
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              onOpenChange(false);
-              onAssignLead(counsellor);
-            }}
-          >
-            <UserPlus className="h-4 w-4" />
-            Assign Lead
-          </Button>
-          <Button
-            type="button"
-            onClick={() => {
-              onOpenChange(false);
-              onEdit(counsellor);
-            }}
-          >
-            <Pencil className="h-4 w-4" />
-            Edit Profile
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

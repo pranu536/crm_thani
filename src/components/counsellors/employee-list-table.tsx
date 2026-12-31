@@ -9,7 +9,6 @@ import {
   Pencil,
   ShieldCheck,
   ShieldOff,
-  Trash2,
   UserPlus,
 } from 'lucide-react';
 import type { Counsellor } from '@/types';
@@ -81,7 +80,6 @@ interface EmployeeListTableProps {
   onAssignLead: (employee: Counsellor) => void;
   onReassignCaseload: (employee: Counsellor) => void;
   onToggleAccess: (employee: Counsellor) => void;
-  onDelete: (employee: Counsellor) => void;
 }
 
 export function EmployeeListTable({
@@ -91,7 +89,6 @@ export function EmployeeListTable({
   onAssignLead,
   onReassignCaseload,
   onToggleAccess,
-  onDelete,
 }: EmployeeListTableProps) {
   const { permissions } = useCRM();
   const [page, setPage] = useState(1);
@@ -99,8 +96,6 @@ export function EmployeeListTable({
 
   const canCreateOrEditEmployee =
     permissions.canManageCounsellors || permissions.canEdit('employees');
-  const canDeleteEmployee =
-    permissions.canManageCounsellors || permissions.canDelete('employees');
 
   const sortedEmployees = useMemo(() => {
     return [...employees].sort((a, b) => a.name.localeCompare(b.name));
@@ -297,19 +292,6 @@ export function EmployeeListTable({
                             )}
                           </Button>
                         </>
-                      )}
-                      {canDeleteEmployee && (
-                        <Button
-                          type="button"
-                          size="icon"
-                          variant="ghost"
-                          className="h-7 w-7 text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/60"
-                          title="Delete Employee"
-                          aria-label={`Delete ${emp.name}`}
-                          onClick={() => onDelete(emp)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
                       )}
                     </div>
                   </TableCell>

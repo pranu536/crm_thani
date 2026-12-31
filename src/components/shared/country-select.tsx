@@ -32,6 +32,10 @@ export function CountrySelect({
 }: CountrySelectProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [placement, setPlacement] = useState<{ openUpward: boolean; maxHeight: number }>({
+    openUpward: false,
+    maxHeight: 240,
+  });
   const containerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -58,7 +62,6 @@ export function CountrySelect({
     if (!open) return;
     const timer = window.setTimeout(() => {
       searchInputRef.current?.focus();
-      panelRef.current?.scrollIntoView({ block: 'nearest' });
     }, 10);
 
     const handleOutsideClick = (event: MouseEvent) => {
@@ -110,8 +113,22 @@ export function CountrySelect({
         onClick={() => {
           if (disabled) return;
           setOpen((prev) => {
-            if (prev) setQuery('');
-            return !prev;
+            if (prev) {
+              setQuery('');
+              return false;
+            }
+            if (containerRef.current && typeof window !== 'undefined') {
+              const rect = containerRef.current.getBoundingClientRect();
+              const spaceBelow = window.innerHeight - rect.bottom - 12;
+              const spaceAbove = rect.top - 12;
+              const openUpward = spaceBelow < 200 && spaceAbove > spaceBelow;
+              const available = openUpward ? spaceAbove : spaceBelow;
+              setPlacement({
+                openUpward,
+                maxHeight: Math.max(130, Math.min(240, Math.floor(available - 52))),
+              });
+            }
+            return true;
           });
         }}
         className={cn(
@@ -131,7 +148,10 @@ export function CountrySelect({
       {open && (
         <div
           ref={panelRef}
-          className="absolute left-0 right-0 z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className={cn(
+            'absolute left-0 right-0 z-50 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900',
+            placement.openUpward ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          )}
         >
           <div className="flex items-center gap-2 border-b border-slate-100 px-2.5 py-2 dark:border-slate-800">
             <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -172,7 +192,8 @@ export function CountrySelect({
           <div
             role="listbox"
             aria-label={ariaLabel}
-            className="max-h-60 overflow-y-auto p-1"
+            style={{ maxHeight: `${placement.maxHeight}px` }}
+            className="overflow-y-auto p-1"
           >
             {allOption &&
               (!query.trim() ||
